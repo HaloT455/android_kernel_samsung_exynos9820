@@ -911,14 +911,10 @@ core_initcall(init_sched_energy_data);
 #endif	/* CONFIG_SIMPLIFIED_ENERGY_MODEL */
 
 /*
- * Select an operating point using the Exynos 9820 EMS capacity/power
- * model. This is a V9R2-local implementation, not the Exynos2100
- * energy_step governor (whose scheduling ABI is incompatible).
- *
- * @util and @max_util are the scheduler's capacity-scaled utilization.
- * Only choose a state whose capacity can sustain 125% of that load
- * and which is inside CPUFreq's policy limits. Return zero to use
- * the legacy proportional fallback when the EMS table is absent.
+ * ALice EGO R1: adapt the Exynos8895 capacity/frequency floor and
+ * thermal saturation behavior to native Exynos9820 EMS OPPs.
+ * EMS supplies active power only here; no invented idle or cluster costs.
+ * Preserve the native frequency worker, QoS and rate limits.
  */
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_STEP
 unsigned int ems_pick_energy_step(unsigned int cpu, unsigned long util,
@@ -927,11 +923,12 @@ unsigned int ems_pick_energy_step(unsigned int cpu, unsigned long util,
 {
 	struct energy_table *table;
 	unsigned long required, max_capacity;
-	unsigned int best_freq = 0;
-	u64 best_cost = U64_MAX;
+	unsigned int best_freq = 0, ceiling = 0;
+	u64 best_cost = U64_MAX, org_freq;
 	int i;
 
-	if (!get_energy_table_status() || !max_util || cpu >= nr_cpu_ids)
+	if (!get_energy_table_status() || !max_util || cpu >= nr_cpu_ids ||
+	    min_freq > max_freq)
 		return 0;
 
 	table = &per_cpu(energy_table, cpu);
@@ -942,31 +939,31 @@ unsigned int ems_pick_energy_step(unsigned int cpu, unsigned long util,
 	if (!max_capacity)
 		return 0;
 
-	/* Match the scheduler's normal 80%-load tipping point. */
+	util = min(util, max_util);
+	/* EGO: independent capacity and workload-frequency floors. */
 	required = min_t(unsigned long, max_capacity,
-		div64_u64((u64)min(util, max_util) * max_capacity * 5,
-			  (u64)max_util * 4));
+		div64_u64((u64)util * max_capacity * 9,
+			  (u64)max_util * 8));
+	org_freq = div64_u64((u64)table->states[table->nr_states - 1].frequency *
+			     util * 5, (u64)max_util * 4);
 
 	for (i = 0; i < table->nr_states; i++) {
 		const struct energy_state *state = &table->states[i];
 		u64 cost;
 
-		if (state->frequency < min_freq ||
-		    state->frequency > max_freq ||
-		    !state->cap || state->cap < required)
+		if (state->frequency < min_freq || state->frequency > max_freq ||
+		    !state->cap || !state->power)
 			continue;
 
-		/* Dynamic energy per unit of useful work with a modest
-		 * static-power penalty to avoid an excessive high OPP.
-		 */
-		/*
-		 * Favour the lowest real power OPP at light load. Add
-		 * proportional work cost rather than raw power/capacity,
-		 * which could perversely select a high OPP when util=0.
+		ceiling = max_t(unsigned int, ceiling, state->frequency);
+		if (state->cap < required || state->frequency < org_freq)
+			continue;
+
+		/* Retain the native active-power heuristic until measured
+		 * Exynos9820 idle/shared-domain costs can be integrated.
 		 */
 		cost = state->power +
 			div64_u64((u64)state->power * required, state->cap);
-
 		if (cost < best_cost ||
 		    (cost == best_cost && state->frequency < best_freq)) {
 			best_cost = cost;
@@ -974,6 +971,10 @@ unsigned int ems_pick_energy_step(unsigned int cpu, unsigned long util,
 		}
 	}
 
-	return best_freq;
+	/* EGO saturation: use the highest allowed modeled OPP, not
+	 * proportional fallback, when workload exceeds a thermal cap.
+	 * Zero remains the explicit no-valid-model fallback.
+	 */
+	return best_freq ? best_freq : ceiling;
 }
 #endif /* CONFIG_CPU_FREQ_GOV_ENERGY_STEP */
