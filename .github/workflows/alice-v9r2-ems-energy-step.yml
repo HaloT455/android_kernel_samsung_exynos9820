@@ -1,9 +1,9 @@
-name: ALice S10+ V9R2 EMS energy_step + LZ4KD (experimental build)
+name: ALice S10+ EGO adaptation R1 + LZ4KD (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-v9r2-ems-energy-step-20261114
+      - alice-s10plus-ego-adapt-r1-20261129
   workflow_dispatch:
 
 jobs:
@@ -83,6 +83,9 @@ jobs:
           ! grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
           git diff --check
 
+      - name: Test EGO picker on host
+        run: python3 .github/scripts/test-alice-ego-r1.py
+
       - name: Build beyond2lte V9
         id: kernel_build
         run: |
@@ -136,8 +139,8 @@ jobs:
         if: ${{ always() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_V9R2_EMS_ENERGY_STEP_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9R2_EMS_ENERGY_STEP_REPO_BOOT_UNVERIFIED.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EGO_R1_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EGO_R1_REPO_BOOT_UNVERIFIED.img
           cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
@@ -148,6 +151,6 @@ jobs:
         if: ${{ always() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-V9R2-EMS-EnergyStep-LZ4KD-WIP
+          name: ALice-S10Plus-EGO-R1-LZ4KD-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
