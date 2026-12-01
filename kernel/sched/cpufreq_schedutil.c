@@ -546,6 +546,7 @@ static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
 	struct cpufreq_policy *policy = sg_policy->policy;
 	unsigned int native = exynos_alice_native_cap(policy->cpu);
 	unsigned long peak = 0;
+	bool low_known = true;
 	int cpu;
 
 	if (!native || native >= policy->cpuinfo.max_freq)
@@ -556,8 +557,14 @@ static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
 		unsigned long ratio;
 
 		if (!sc->alice_raw_max || time - sc->last_update > 20 * NSEC_PER_MSEC ||
-		    (idle_cpu(cpu) && time - sc->last_update > TICK_NSEC))
+		    (idle_cpu(cpu) && time - sc->last_update > TICK_NSEC)) {
+			/* A missing sample from a busy CPU is not evidence
+			 * that this load episode has ended. Do not rearm OC.
+			 */
+			if (!idle_cpu(cpu))
+				low_known = false;
 			continue;
+		}
 		ratio = div64_u64((u64)sc->alice_raw_util * 100 *
 				policy->cpuinfo.max_freq,
 				(u64)sc->alice_raw_max * native);
@@ -572,7 +579,7 @@ static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
 			time - sg_policy->alice_high_since >= 2 * NSEC_PER_MSEC, false);
 	} else {
 		sg_policy->alice_high_tracking = false;
-		exynos_alice_oc_update(policy->cpu, false, peak < 70);
+		exynos_alice_oc_update(policy->cpu, false, low_known && peak < 70);
 	}
 }
 #endif
