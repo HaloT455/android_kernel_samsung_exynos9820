@@ -21,6 +21,9 @@
 #include <linux/cpu_cooling.h>
 #include <linux/suspend.h>
 #include <linux/ems.h>
+#include <linux/thermal.h>
+#include <linux/jiffies.h>
+#include <linux/workqueue.h>
 
 #include <soc/samsung/cal-if.h>
 #include <soc/samsung/ect_parser.h>
@@ -55,6 +58,146 @@ static struct exynos_cpufreq_domain *find_domain(unsigned int cpu)
 	pr_err("cannot find cpufreq domain by cpu\n");
 	return NULL;
 }
+
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+#define ALICE_OC_BURST_MS 40
+#define ALICE_OC_COOLDOWN_MS 240
+#define ALICE_OC_FRESH_MS 20
+#define ALICE_OC_TEMP_MC 60000
+
+/* Never read thermal sensors from scheduler callbacks or under ACME lock.
+ * The DT node names on exynos9820 are BIG, MID, LITTLE and G3D.
+ * Missing/invalid/hot sensors deny OC. Native thermal management stays on.
+ */
+static bool alice_oc_cool(void)
+{
+	static const char * const zones[] = { "BIG", "MID", "LITTLE", "G3D" };
+	struct thermal_zone_device *tz;
+	int temp, i;
+
+	for (i = 0; i < ARRAY_SIZE(zones); i++) {
+		tz = thermal_zone_get_zone_by_name(zones[i]);
+		if (IS_ERR_OR_NULL(tz) || thermal_zone_get_temp(tz, &temp) ||
+		    temp <= 0 || temp >= ALICE_OC_TEMP_MC)
+			return false;
+	}
+	return true;
+}
+
+static bool alice_oc_window(struct exynos_cpufreq_domain *domain)
+{
+	return READ_ONCE(domain->alice_oc_active) &&
+	       READ_ONCE(domain->alice_oc_demand) &&
+	       !READ_ONCE(domain->alice_oc_suspended) &&
+	       time_before(jiffies, READ_ONCE(domain->alice_oc_deadline));
+}
+
+static unsigned int alice_oc_cap(struct exynos_cpufreq_domain *domain,
+				 struct cpufreq_policy *policy)
+{
+	if (!domain->alice_stock_max)
+		return domain->max_freq;
+	if (policy->governor && !strcmp(policy->governor->name, "energy_aware") &&
+	    alice_oc_window(domain))
+		return domain->max_freq;
+	return domain->alice_stock_max;
+}
+
+unsigned int exynos_alice_native_cap(unsigned int cpu)
+{
+	struct exynos_cpufreq_domain *domain = find_domain(cpu);
+
+	return domain ? domain->alice_stock_max : 0;
+}
+
+unsigned int exynos_alice_ego_cap(struct cpufreq_policy *policy)
+{
+	struct exynos_cpufreq_domain *domain = find_domain(policy->cpu);
+
+	return domain ? min(policy->max, alice_oc_cap(domain, policy)) : policy->max;
+}
+
+static void alice_oc_workfn(struct work_struct *work)
+{
+	struct exynos_cpufreq_domain *domain = container_of(to_delayed_work(work),
+					struct exynos_cpufreq_domain, alice_oc_work);
+	unsigned long flags, delay;
+	bool cool;
+
+	spin_lock_irqsave(&domain->alice_oc_lock, flags);
+	if (domain->alice_oc_active) {
+		domain->alice_oc_active = false;
+		domain->alice_oc_cooldown = jiffies +
+				msecs_to_jiffies(ALICE_OC_COOLDOWN_MS);
+		spin_unlock_irqrestore(&domain->alice_oc_lock, flags);
+		/* Independent expiry lowers the QoS ceiling even without a new
+		 * scheduler callback. This work runs outside policy/ACME locks.
+		 */
+		pm_qos_update_request(&domain->alice_oc_qos, domain->alice_stock_max);
+		spin_lock_irqsave(&domain->alice_oc_lock, flags);
+		domain->alice_oc_pending = false;
+		spin_unlock_irqrestore(&domain->alice_oc_lock, flags);
+		return;
+	}
+	spin_unlock_irqrestore(&domain->alice_oc_lock, flags);
+
+	cool = alice_oc_cool();
+	spin_lock_irqsave(&domain->alice_oc_lock, flags);
+	if (!cool || !domain->alice_oc_demand || domain->alice_oc_suspended ||
+	    !READ_ONCE(domain->enabled) ||
+	    time_after(jiffies, domain->alice_oc_last_high +
+				 msecs_to_jiffies(ALICE_OC_FRESH_MS))) {
+		domain->alice_oc_pending = false;
+		domain->alice_oc_cooldown = jiffies +
+				msecs_to_jiffies(ALICE_OC_COOLDOWN_MS);
+		spin_unlock_irqrestore(&domain->alice_oc_lock, flags);
+		return;
+	}
+	delay = max_t(unsigned long, 1, msecs_to_jiffies(ALICE_OC_BURST_MS));
+	domain->alice_oc_deadline = jiffies + delay;
+	domain->alice_oc_active = true;
+	spin_unlock_irqrestore(&domain->alice_oc_lock, flags);
+
+	/* Relax only our extra MAX request; every native max constraint
+	 * (thermal, suspend, vendor PM QoS) remains independent.
+	 */
+	pm_qos_update_request(&domain->alice_oc_qos, domain->max_freq);
+	delay = time_before(jiffies, READ_ONCE(domain->alice_oc_deadline)) ?
+		READ_ONCE(domain->alice_oc_deadline) - jiffies : 1;
+	schedule_delayed_work(&domain->alice_oc_work, max_t(unsigned long, 1, delay));
+}
+
+/* high is qualified unboosted CPU demand, low is all fresh CPUs below 70%.
+ * One admission per load episode. A long-running game cannot endlessly
+ * reopen OC simply because the cooldown elapsed.
+ */
+void exynos_alice_oc_update(unsigned int cpu, bool high, bool low)
+{
+	struct exynos_cpufreq_domain *domain = find_domain(cpu);
+	unsigned long flags;
+	bool queue = false;
+
+	if (!domain || !domain->alice_stock_max ||
+	    domain->max_freq <= domain->alice_stock_max)
+		return;
+	spin_lock_irqsave(&domain->alice_oc_lock, flags);
+	domain->alice_oc_demand = high;
+	if (low)
+		domain->alice_oc_armed = true;
+	if (high)
+		domain->alice_oc_last_high = jiffies;
+	if (high && domain->alice_oc_armed && !domain->alice_oc_pending &&
+	    !domain->alice_oc_suspended &&
+	    time_after_eq(jiffies, domain->alice_oc_cooldown)) {
+		domain->alice_oc_armed = false;
+		domain->alice_oc_pending = true;
+		queue = true;
+	}
+	spin_unlock_irqrestore(&domain->alice_oc_lock, flags);
+	if (queue)
+		schedule_delayed_work(&domain->alice_oc_work, 0);
+}
+#endif
 
 static
 struct exynos_cpufreq_domain *find_domain_pm_qos_class(int pm_qos_class)
@@ -392,6 +535,33 @@ static int __exynos_cpufreq_target(struct cpufreq_policy *policy,
 	}
 
 	target_freq = index_to_freq(domain->freq_table, index);
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Final guard also covers DVFS Manager and rounding. A vendor min
+	 * request cannot force an above-native OPP outside an admitted burst.
+	 * Safety wins if a requested min conflicts with the ceiling.
+	 */
+	{
+		unsigned int cap = min(policy->max, alice_oc_cap(domain, policy));
+		int qos_max = pm_qos_request(domain->pm_qos_max_class);
+		unsigned int safe = 0, i;
+
+		if (!static_governor(policy) && qos_max > 0)
+			cap = min(cap, (unsigned int)qos_max);
+		if (target_freq > cap) {
+			for (i = 0; i < domain->table_size; i++) {
+				unsigned int f = domain->freq_table[i].frequency;
+
+				if (f != CPUFREQ_ENTRY_INVALID && f <= cap)
+					safe = max(safe, f);
+			}
+			if (!safe) {
+				ret = -EINVAL;
+				goto out;
+			}
+			target_freq = safe;
+		}
+	}
+#endif
 
 	/* Target is same as current, skip scaling */
 	if (domain->old == target_freq)
@@ -440,6 +610,12 @@ static int exynos_cpufreq_target(struct cpufreq_policy *policy,
 		return -EINVAL;
 
 	target_freq = apply_pm_qos(domain, policy, target_freq);
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	if (target_freq > alice_oc_cap(domain, policy)) {
+		target_freq = alice_oc_cap(domain, policy);
+		relation = CPUFREQ_RELATION_H;
+	}
+#endif
 
 	if (list_empty(&domain->dm_list))
 		return __exynos_cpufreq_target(policy, target_freq, relation);
@@ -469,8 +645,16 @@ static int exynos_cpufreq_target(struct cpufreq_policy *policy,
 
 	exynos_alt_call_chain();
 
+	#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	policy_max = min(policy_max, alice_oc_cap(domain, policy));
+	policy_max = min(policy_max, pm_qos_max);
+	policy_min = min(max(policy_min, pm_qos_min), policy_max);
+	return policy_update_with_DM_CALL(domain->dm_type, policy_min,
+					 policy_max, &freq);
+#else
 	return policy_update_with_DM_CALL(domain->dm_type, max(policy_min, pm_qos_min),
 				min(policy_max, pm_qos_max), &freq);
+#endif
 }
 
 static int __exynos_cpufreq_suspend(struct exynos_cpufreq_domain *domain)
@@ -480,6 +664,10 @@ static int __exynos_cpufreq_suspend(struct exynos_cpufreq_domain *domain)
 	if (!domain)
 		return -EINVAL;
 
+	#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	WRITE_ONCE(domain->alice_oc_suspended, true);
+	WRITE_ONCE(domain->alice_oc_demand, false);
+#endif
 	/* To handle reboot faster, it does not thrrotle frequency of domain0 */
 	if (system_state == SYSTEM_RESTART && domain->id != 0)
 		freq = domain->min_freq;
@@ -522,6 +710,10 @@ static int __exynos_cpufreq_resume(struct exynos_cpufreq_domain *domain)
 		return -EINVAL;
 
 	enable_domain(domain);
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	WRITE_ONCE(domain->alice_oc_demand, false);
+	WRITE_ONCE(domain->alice_oc_suspended, false);
+#endif
 
 	pm_qos_update_request(&domain->min_qos_req, domain->min_freq);
 	pm_qos_update_request(&domain->max_qos_req, domain->max_freq);
@@ -1062,11 +1254,32 @@ static __init int init_table(struct exynos_cpufreq_domain *domain)
 	cal_dfs_get_rate_table(domain->cal_id, table);
 	cal_dfs_get_asv_table(domain->cal_id, volt_table);
 
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Use the highest real native OPP rather than an arbitrary DT limit. */
+	{
+		unsigned int native = 0;
+
+		for (index = 0; index < domain->table_size; index++)
+			if (table[index] <= domain->alice_stock_max &&
+			    table[index] >= domain->min_freq && volt_table[index])
+				native = max_t(unsigned int, native, table[index]);
+		if (!native) {
+			kfree(volt_table);
+			ret = -EINVAL;
+			goto free_table;
+		}
+		domain->alice_stock_max = native;
+	}
+#endif
 	for (index = 0; index < domain->table_size; index++) {
 		domain->freq_table[index].driver_data = index;
 
 		if (table[index] > domain->max_freq)
 			domain->freq_table[index].frequency = CPUFREQ_ENTRY_INVALID;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+		else if (table[index] > domain->alice_stock_max && !volt_table[index])
+			domain->freq_table[index].frequency = CPUFREQ_ENTRY_INVALID;
+#endif
 		else if (table[index] < domain->min_freq)
 			domain->freq_table[index].frequency = CPUFREQ_ENTRY_INVALID;
 		else {
@@ -1157,6 +1370,10 @@ static __init int init_pm_qos(struct exynos_cpufreq_domain *domain,
 			domain->pm_qos_min_class, domain->min_freq);
 	pm_qos_add_request(&domain->max_qos_req,
 			domain->pm_qos_max_class, domain->max_freq);
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	pm_qos_add_request(&domain->alice_oc_qos,
+			domain->pm_qos_max_class, domain->alice_stock_max);
+#endif
 
 	return 0;
 }
@@ -1334,6 +1551,17 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 		domain->min_freq = max(domain->min_freq, val);
 
 	stock_max_freq = domain->max_freq;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Preserve the native vendor boost limit as part of the reference. */
+	stock_max_freq = max(stock_max_freq,
+			exynos_pstate_get_boost_freq(cpumask_first(&domain->cpus)));
+	domain->max_freq = stock_max_freq;
+	domain->alice_stock_max = stock_max_freq;
+	spin_lock_init(&domain->alice_oc_lock);
+	INIT_DELAYED_WORK(&domain->alice_oc_work, alice_oc_workfn);
+	domain->alice_oc_armed = true;
+	domain->alice_oc_cooldown = jiffies;
+#endif
 
 	/*
 	 * V4 diagnostic profile: expose only exact rates already supplied by

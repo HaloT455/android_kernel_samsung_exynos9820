@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware Cool R2 (experimental build)
+name: ALice S10+ Energy Aware Auto OC R3 (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-energy-aware-cool-r2-20261201
+      - alice-s10plus-energy-aware-auto-oc-r3-20261201
   workflow_dispatch:
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
 
       - name: Verify isolated V9 source profile
         run: |
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' arch/arm64/configs/beyond2lte.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' arch/arm64/configs/beyond2lte.config
@@ -100,7 +100,7 @@ jobs:
           test -s out/vmlinux
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' out/.config
           grep -q '^CONFIG_LRU_GEN=y$' out/.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' out/.config
@@ -112,6 +112,9 @@ jobs:
           ! grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_STEP=y$' out/.config
           grep -q '^CONFIG_SCHED_EMS=y$' out/.config
           nm out/vmlinux | grep ' ems_ego_pick_energy_aware$'
+          nm out/vmlinux | grep ' exynos_alice_oc_update$'
+          nm out/vmlinux | grep ' exynos_alice_ego_cap$'
+          nm out/vmlinux | grep ' alice_oc_workfn$'
           strings out/vmlinux | grep -q '^energy_aware$'
           grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
           grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
@@ -140,8 +143,8 @@ jobs:
         if: ${{ always() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_Cool_R2_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_Cool_R2_REPO_BOOT_UNVERIFIED.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_AutoOC_R3_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_AutoOC_R3_REPO_BOOT_UNVERIFIED.img
           cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
@@ -152,6 +155,6 @@ jobs:
         if: ${{ always() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-Cool-R2-UNTESTED
+          name: ALice-S10Plus-EnergyAware-AutoOC-R3-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
