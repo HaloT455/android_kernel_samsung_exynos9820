@@ -587,13 +587,14 @@ static struct cpufreq_governor *find_governor(const char *str_governor)
 {
 	struct cpufreq_governor *t;
 
-#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_STEP
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	/* Android vendor init may still write "schedutil" on boot.
-	 * Preserve the write ABI, but actually run the energy_step governor
-	 * and show energy_step in scaling_governor.
+	 * Preserve the write ABI, but actually run the energy_aware governor
+	 * and show energy_aware in scaling_governor.
 	 */
-	if (!strncasecmp(str_governor, "schedutil", CPUFREQ_NAME_LEN))
-		str_governor = "energy_step";
+	if (!strncasecmp(str_governor, "schedutil", CPUFREQ_NAME_LEN) ||
+	    !strncasecmp(str_governor, "energy_step", CPUFREQ_NAME_LEN))
+		str_governor = "energy_aware";
 #endif
 
 	for_each_governor(t)

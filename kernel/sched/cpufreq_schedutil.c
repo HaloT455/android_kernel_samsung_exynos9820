@@ -322,16 +322,17 @@ static inline unsigned long freqvar_boost_vector(int cpu, unsigned long util)
  * cpufreq driver limitations.
  */
 static unsigned int get_next_freq(struct sugov_policy *sg_policy,
-				  unsigned long util, unsigned long max)
+				  unsigned long util, unsigned long max,
+				  unsigned long work)
 {
 	struct cpufreq_policy *policy = sg_policy->policy;
 	unsigned int freq = arch_scale_freq_invariant() ?
 				policy->max : policy->cur;
-#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_STEP
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	unsigned int step_freq;
 
 	/* Native Exynos9820 EMS OPP power/capacity selection. */
-	step_freq = ems_pick_energy_step(policy->cpu, util, max,
+	step_freq = ems_ego_pick_energy_aware(policy->cpu, util, max, work,
 					policy->min, policy->max);
 	if (step_freq) {
 		freq = cpufreq_driver_resolve_freq(policy, step_freq);
@@ -341,7 +342,12 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 #endif
 
 	/* Safe fallback until EMS energy table is available. */
+	#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	/* Early initialization only: bounded 12% fallback until EMS is ready. */
+	freq = (unsigned long)freq * 112 / 100 * util / max;
+#else
 	freq = (freq + (freq >> 2)) * util / max;
+#endif
 	if (freq == sg_policy->cached_raw_freq && sg_policy->next_freq != UINT_MAX)
 		return sg_policy->next_freq;
 	sg_policy->cached_raw_freq = freq;
@@ -432,7 +438,7 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 {
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
 	struct cpufreq_policy *policy = sg_policy->policy;
-	unsigned long util = 0, max = 1;
+	unsigned long util = 0, max = 1, work = 0;
 	unsigned int j;
 
 	for_each_cpu_and(j, policy->related_cpus, cpu_online_mask) {
@@ -454,10 +460,12 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 			continue;
 		}
 		if (j_sg_cpu->flags & SCHED_CPUFREQ_DL)
-			return policy->cpuinfo.max_freq;
+			return policy->max;
 
 		j_util = j_sg_cpu->util;
 		j_max = j_sg_cpu->max;
+		if (j_max)
+			work += min(j_util, j_max) * 1024UL / j_max;
 		if (j_util * max > j_max * util) {
 			util = j_util;
 			max = j_max;
@@ -466,7 +474,7 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 		sugov_iowait_boost(j_sg_cpu, &util, &max);
 	}
 
-	return get_next_freq(sg_policy, util, max);
+	return get_next_freq(sg_policy, util, max, work);
 }
 
 static void sugov_update_shared(struct update_util_data *hook, u64 time,
@@ -490,7 +498,7 @@ static void sugov_update_shared(struct update_util_data *hook, u64 time,
 
 	if (sugov_should_update_freq(sg_policy, time)) {
 		if (flags & SCHED_CPUFREQ_DL)
-			next_f = sg_policy->policy->cpuinfo.max_freq;
+			next_f = sg_policy->policy->max;
 		else
 			next_f = sugov_next_freq_shared(sg_cpu, time);
 
@@ -824,6 +832,10 @@ tunables_init:
 
 	tunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
 	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	/* S8+ R1 down pacing; native driver limits remain immediate. */
+	tunables->down_rate_limit_us = max(tunables->down_rate_limit_us, 8000U);
+#endif
 
 	policy->governor_data = sg_policy;
 	sg_policy->tunables = tunables;
@@ -960,8 +972,8 @@ static void sugov_limits(struct cpufreq_policy *policy)
 }
 
 static struct cpufreq_governor schedutil_gov = {
-	#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_STEP
-	.name = "energy_step",
+	#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	.name = "energy_aware",
 #else
 	.name = "schedutil",
 #endif
@@ -975,7 +987,7 @@ static struct cpufreq_governor schedutil_gov = {
 };
 
 #if defined(CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL) || \
-	defined(CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_STEP)
+	defined(CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE)
 struct cpufreq_governor *cpufreq_default_governor(void)
 {
 	return &schedutil_gov;

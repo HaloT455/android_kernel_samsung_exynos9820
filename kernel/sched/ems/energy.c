@@ -911,14 +911,14 @@ core_initcall(init_sched_energy_data);
 #endif	/* CONFIG_SIMPLIFIED_ENERGY_MODEL */
 
 /*
- * ALice EGO R1: adapt the Exynos8895 capacity/frequency floor and
- * thermal saturation behavior to native Exynos9820 EMS OPPs.
- * EMS supplies active power only here; no invented idle or cluster costs.
- * Preserve the native frequency worker, QoS and rate limits.
+ * ALice EGO cool R2: use Exynos9820 CAL/ASV-derived EMS active power,
+ * normalized work and independent capacity/frequency floors.
+ * The 12% frequency margin and 12.5% capacity margin follow S8+ R1.
+ * No idle/cluster power is fabricated: native EMS has active power only.
  */
-#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_STEP
-unsigned int ems_pick_energy_step(unsigned int cpu, unsigned long util,
-				unsigned long max_util,
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+unsigned int ems_ego_pick_energy_aware(unsigned int cpu, unsigned long util,
+				unsigned long max_util, unsigned long work,
 				unsigned int min_freq, unsigned int max_freq)
 {
 	struct energy_table *table;
@@ -934,18 +934,16 @@ unsigned int ems_pick_energy_step(unsigned int cpu, unsigned long util,
 	table = &per_cpu(energy_table, cpu);
 	if (!table->states || !table->nr_states)
 		return 0;
-
 	max_capacity = table->states[table->nr_states - 1].cap;
 	if (!max_capacity)
 		return 0;
 
 	util = min(util, max_util);
-	/* EGO: independent capacity and workload-frequency floors. */
 	required = min_t(unsigned long, max_capacity,
-		div64_u64((u64)util * max_capacity * 9,
+		div64_u64((u64)util * max_capacity * 9 + (u64)max_util * 8 - 1,
 			  (u64)max_util * 8));
 	org_freq = div64_u64((u64)table->states[table->nr_states - 1].frequency *
-			     util * 5, (u64)max_util * 4);
+			     util * 112, (u64)max_util * 100);
 
 	for (i = 0; i < table->nr_states; i++) {
 		const struct energy_state *state = &table->states[i];
@@ -959,22 +957,17 @@ unsigned int ems_pick_energy_step(unsigned int cpu, unsigned long util,
 		if (state->cap < required || state->frequency < org_freq)
 			continue;
 
-		/* Retain the native active-power heuristic until measured
-		 * Exynos9820 idle/shared-domain costs can be integrated.
+		/* Active energy over a common work window, in model units.
+		 * Q10 summed per-core demand preserves sub-unit precision.
 		 */
-		cost = state->power +
-			div64_u64((u64)state->power * required, state->cap);
+		cost = div64_u64((u64)state->power * work * max_capacity,
+				 state->cap);
 		if (cost < best_cost ||
 		    (cost == best_cost && state->frequency < best_freq)) {
 			best_cost = cost;
 			best_freq = state->frequency;
 		}
 	}
-
-	/* EGO saturation: use the highest allowed modeled OPP, not
-	 * proportional fallback, when workload exceeds a thermal cap.
-	 * Zero remains the explicit no-valid-model fallback.
-	 */
 	return best_freq ? best_freq : ceiling;
 }
-#endif /* CONFIG_CPU_FREQ_GOV_ENERGY_STEP */
+#endif /* CONFIG_CPU_FREQ_GOV_ENERGY_AWARE */

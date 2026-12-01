@@ -3,8 +3,8 @@
 import pathlib, subprocess, tempfile
 root = pathlib.Path(__file__).resolve().parents[2]
 src = (root / "kernel/sched/ems/energy.c").read_text()
-start = src.index("unsigned int ems_pick_energy_step(")
-end = src.index("#endif /* CONFIG_CPU_FREQ_GOV_ENERGY_STEP */", start)
+start = src.index("unsigned int ems_ego_pick_energy_aware(")
+end = src.index("#endif /* CONFIG_CPU_FREQ_GOV_ENERGY_AWARE */", start)
 shim = r"""
 #include <stdint.h>
 #include <assert.h>
@@ -25,16 +25,20 @@ main = r"""
 int main(void) {
  struct energy_state states[]={{400,200,10},{800,400,25},{1200,600,50},{1600,800,100}};
  energy_table[0]=(struct energy_table){states,4};
- assert(ems_pick_energy_step(0,0,800,400,1600)==400);
- assert(ems_pick_energy_step(0,300,800,400,1600)==800);
- assert(ems_pick_energy_step(0,800,800,400,1200)==1200);
- assert(ems_pick_energy_step(0,0,800,800,1200)==800);
- assert(ems_pick_energy_step(0,400,800,1300,1500)==0);
- assert(ems_pick_energy_step(0,400,800,1600,800)==0);
- assert(ems_pick_energy_step(0,400,0,400,1600)==0);
- assert(ems_pick_energy_step(8,400,800,400,1600)==0);
+ assert(ems_ego_pick_energy_aware(0,0,800,0,400,1600)==400);
+ assert(ems_ego_pick_energy_aware(0,300,800,384,400,1600)==800);
+ assert(ems_ego_pick_energy_aware(0,800,800,1024,400,1200)==1200);
+ assert(ems_ego_pick_energy_aware(0,0,800,0,800,1200)==800);
+ assert(ems_ego_pick_energy_aware(0,400,800,512,1300,1500)==0);
+ assert(ems_ego_pick_energy_aware(0,400,800,512,1600,800)==0);
+ assert(ems_ego_pick_energy_aware(0,400,0,0,400,1600)==0);
+ assert(ems_ego_pick_energy_aware(8,400,800,512,400,1600)==0);
+ /* A non-monotonic energy-per-work curve must select a higher efficient OPP. */
+ states[2].power=15;
+ assert(ems_ego_pick_energy_aware(0,300,800,384,400,1600)==1200);
+ assert(ems_ego_pick_energy_aware(0,0,800,0,400,1600)==400);
  ready=0;
- assert(ems_pick_energy_step(0,400,800,400,1600)==0);
+ assert(ems_ego_pick_energy_aware(0,400,800,512,400,1600)==0);
  return 0;
 }
 """
