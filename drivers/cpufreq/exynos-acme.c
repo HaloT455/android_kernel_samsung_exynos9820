@@ -121,7 +121,7 @@ static void alice_oc_workfn(struct work_struct *work)
 {
 	struct exynos_cpufreq_domain *domain = container_of(to_delayed_work(work),
 					struct exynos_cpufreq_domain, alice_oc_work);
-	unsigned long flags, delay;
+	unsigned long flags, delay, now;
 	bool cool;
 
 	spin_lock_irqsave(&domain->alice_oc_lock, flags);
@@ -162,8 +162,9 @@ static void alice_oc_workfn(struct work_struct *work)
 	 * (thermal, suspend, vendor PM QoS) remains independent.
 	 */
 	pm_qos_update_request(&domain->alice_oc_qos, domain->max_freq);
-	delay = time_before(jiffies, READ_ONCE(domain->alice_oc_deadline)) ?
-		READ_ONCE(domain->alice_oc_deadline) - jiffies : 1;
+	now = jiffies;
+	delay = time_before(now, READ_ONCE(domain->alice_oc_deadline)) ?
+		READ_ONCE(domain->alice_oc_deadline) - now : 1;
 	schedule_delayed_work(&domain->alice_oc_work, max_t(unsigned long, 1, delay));
 }
 

@@ -400,6 +400,20 @@ static void sugov_get_util(unsigned long *util, unsigned long *max, int cpu)
 #ifdef CONFIG_SCHED_EMS
 	part_cpu_active_ratio(util, max, cpu);
 #endif
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Do not let stacked schedtune/PART hints masquerade as sustained
+	 * CPU demand. Preserve unboosted EMS + RT, and bound the extra
+	 * utilization in the scale PART returned. Task placement is untouched.
+	 */
+	if (max_cap && *max) {
+		unsigned long raw = min(ml_cpu_util(cpu) + rt, max_cap);
+		unsigned long scaled = div64_u64((u64)raw * *max, max_cap);
+		unsigned long extra = raw >= max_cap / 2 ? *max / 16 : *max / 8;
+
+		*util = clamp_t(unsigned long, *util, scaled,
+				min(*max, scaled + extra));
+	}
+#endif
 
 }
 
