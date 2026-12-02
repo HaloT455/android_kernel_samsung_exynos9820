@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R12 OCRepair (experimental build)
+name: ALice S10+ Energy Aware R13 AEE GPU650 (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r12-oc-repair-20261202
+      - alice-s10plus-r13-aee-gpu650-20261202
   workflow_dispatch:
 
 jobs:
@@ -103,7 +103,7 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R12-OCRepair"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R13-AEE-GPU650"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
           grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' out/.config
@@ -125,6 +125,9 @@ jobs:
           grep -Fq 'time_after_eq(jiffies, sg_policy->alice_race_enable_after)' kernel/sched/cpufreq_schedutil.c
           grep -Fq 'msecs_to_jiffies(120000)' kernel/sched/cpufreq_schedutil.c
           grep -Fq 'boot_qos = min(boot_qos, domain->alice_stock_max);' drivers/cpufreq/exynos-acme.c
+          grep -Fq 'gpu_max_clock = <650000>;' arch/arm64/boot/dts/exynos/exynos9820-mali_common.dtsi
+          grep -Fq 'gpu_max_clock_limit = <650000>;' arch/arm64/boot/dts/exynos/exynos9820-mali_common.dtsi
+          grep -Fq 'headroom = 104 + div64_u64((u64)util * 8, max_util);' kernel/sched/ems/energy.c
           ! grep -Eq 'alice_oc_target = (2400000|2912000)' drivers/cpufreq/exynos-acme.c
           nm out/vmlinux | grep ' exynos_alice_oc_update$'
           nm out/vmlinux | grep ' exynos_alice_ego_cap$'
@@ -157,8 +160,8 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R12_OCRepair_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R12_OCRepair_REPO_BOOT_UNVERIFIED.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R13_AEE_GPU650_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R13_AEE_GPU650_REPO_BOOT_UNVERIFIED.img
           cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
@@ -170,6 +173,6 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R12-OCRepair-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R13-AEE-GPU650-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
