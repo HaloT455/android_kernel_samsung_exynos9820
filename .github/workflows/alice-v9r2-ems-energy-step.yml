@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R8 UtilIdle (experimental build)
+name: ALice S10+ Energy Aware R9 NativeDiag (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r8-util-idle-20261202
+      - alice-s10plus-r9-native-diagnostic-20261202
   workflow_dispatch:
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
 
       - name: Verify isolated V9 source profile
         run: |
-          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' arch/arm64/configs/beyond2lte.config
+          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' arch/arm64/configs/beyond2lte.config
@@ -88,7 +88,7 @@ jobs:
       - name: Test EGO picker on host
         run: python3 .github/scripts/test-alice-ego-r1.py
 
-      - name: Test adaptive race state machine on host
+      - name: Test dormant adaptive race source on host
         run: python3 .github/scripts/test-alice-adaptive-race.py
 
       - name: Build beyond2lte V9
@@ -103,10 +103,10 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R8-UtilIdle"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R9-NativeDiag"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
-          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' out/.config
+          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
           grep -q '^CONFIG_LRU_GEN=y$' out/.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' out/.config
@@ -120,9 +120,9 @@ jobs:
           nm out/vmlinux | grep ' ems_ego_pick_energy_aware$'
           nm out/vmlinux | grep ' ml_cpu_util_measured$'
           strings out/vmlinux | grep -q '^alice_util_bounds$'
-          nm out/vmlinux | grep ' exynos_alice_oc_update$'
-          nm out/vmlinux | grep ' exynos_alice_ego_cap$'
-          nm out/vmlinux | grep ' alice_oc_workfn$'
+          ! nm out/vmlinux | grep ' exynos_alice_oc_update$'
+          ! nm out/vmlinux | grep ' exynos_alice_ego_cap$'
+          ! nm out/vmlinux | grep ' alice_oc_workfn$'
           strings out/vmlinux | grep -q '^energy_aware$'
           grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
           grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
@@ -151,8 +151,8 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R8_UtilIdle_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R8_UtilIdle_REPO_BOOT_UNVERIFIED.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R9_NativeDiag_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R9_NativeDiag_REPO_BOOT_UNVERIFIED.img
           cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
@@ -164,6 +164,6 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R8-UtilIdle-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R9-NativeDiag-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
