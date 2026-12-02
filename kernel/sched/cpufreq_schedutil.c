@@ -657,7 +657,7 @@ static void alice_native_race_update(struct sugov_policy *sg_policy, u64 time)
 	}
 	alice_race_update(&sg_policy->alice_race, time, peak, total, low_known);
 #if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-	/* Only ACME-admitted A55 OC; no separate race path to the driver. */
+	/* Only ACME-admitted OC; no separate race path to the driver. */
 	exynos_alice_oc_update(policy->cpu,
 		alice_race_active(&sg_policy->alice_race, time) &&
 		time - sg_policy->alice_race.since >= 2 * NSEC_PER_MSEC,
