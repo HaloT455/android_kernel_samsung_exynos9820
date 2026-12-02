@@ -811,8 +811,7 @@ int sensor_3m3_cis_stream_on(struct v4l2_subdev *subdev)
 	client = cis->client;
 	if (unlikely(!client)) {
 		err("client is NULL");
-		ret = -EINVAL;
-		goto p_err;
+		return -EINVAL;
 	}
 
 	cis_data = cis->cis_data;
@@ -823,8 +822,10 @@ int sensor_3m3_cis_stream_on(struct v4l2_subdev *subdev)
 #endif
 	I2C_MUTEX_LOCK(cis->i2c_lock);
 	ret = sensor_3m3_cis_group_param_hold_func(subdev, 0x00);
-	if (ret < 0)
-		err("group_param_hold_func failed at stream on");
+	if (ret < 0) {
+		err("group_param_hold_func failed at stream on (%d)", ret);
+		goto p_err;
+	}
 
 #ifdef DEBUG_3m3_PLL
 	{
@@ -854,7 +855,11 @@ int sensor_3m3_cis_stream_on(struct v4l2_subdev *subdev)
 #endif
 
 	/* Sensor stream on */
-	fimc_is_sensor_write16(client, 0x0100, 0x0100);
+	ret = fimc_is_sensor_write16(client, 0x0100, 0x0100);
+	if (ret < 0) {
+		err("3m3 stream on write failed (%d)", ret);
+		goto p_err;
+	}
 
 	info("%s\n", __func__);
 
@@ -932,8 +937,7 @@ int sensor_3m3_cis_stream_off(struct v4l2_subdev *subdev)
 	client = cis->client;
 	if (unlikely(!client)) {
 		err("client is NULL");
-		ret = -EINVAL;
-		goto p_err;
+		return -EINVAL;
 	}
 
 	cis_data = cis->cis_data;
@@ -943,11 +947,17 @@ int sensor_3m3_cis_stream_off(struct v4l2_subdev *subdev)
 	I2C_MUTEX_LOCK(cis->i2c_lock);
 
 	ret = sensor_3m3_cis_group_param_hold_func(subdev, 0x00);
-	if (ret < 0)
-		err("group_param_hold_func failed at stream off");
+	if (ret < 0) {
+		err("group_param_hold_func failed at stream off (%d)", ret);
+		goto p_err;
+	}
 
 	/* Sensor stream off */
-	fimc_is_sensor_write16(client, 0x0100, 0x00);
+	ret = fimc_is_sensor_write16(client, 0x0100, 0x00);
+	if (ret < 0) {
+		err("3m3 stream off write failed (%d)", ret);
+		goto p_err;
+	}
 
 	info("%s\n", __func__);
 
