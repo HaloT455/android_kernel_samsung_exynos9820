@@ -44,6 +44,22 @@ LIST_HEAD(domains);
  */
 LIST_HEAD(ready_list);
 
+/*
+ * R16: stock boot by default. An explicitly selected boot profile may
+ * expose one additional firmware-supported little-cluster OPP. The
+ * existing governor and DVFS manager choose frequencies; no burst work.
+ */
+static bool alice_a55_oc_optin __initdata;
+static unsigned int alice_a55_native_max __initdata;
+
+static int __init alice_a55_oc_setup(char *arg)
+{
+	if (arg && !strcmp(arg, "1"))
+		alice_a55_oc_optin = true;
+	return 0;
+}
+early_param("alice_a55_oc", alice_a55_oc_setup);
+
 /*********************************************************************
  *                          HELPER FUNCTION                          *
  *********************************************************************/
@@ -1332,6 +1348,8 @@ static __init void set_boot_qos(struct exynos_cpufreq_domain *domain)
 	 * between max frequency of domain and the value defined in device tree.
 	 */
 	boot_qos = domain->max_freq;
+	if (alice_a55_native_max && cpumask_first(&domain->cpus) == 0)
+		boot_qos = min(boot_qos, alice_a55_native_max);
 	if (!of_property_read_u32(dn, "pm_qos-booting", &val))
 		boot_qos = min(boot_qos, val);
 
@@ -1552,62 +1570,43 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 		domain->min_freq = max(domain->min_freq, val);
 
 	stock_max_freq = domain->max_freq;
-#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-	/* Preserve the native vendor boost limit as part of the reference. */
-	stock_max_freq = max(stock_max_freq,
-			exynos_pstate_get_boost_freq(cpumask_first(&domain->cpus)));
-	domain->max_freq = stock_max_freq;
-	domain->alice_stock_max = stock_max_freq;
-	spin_lock_init(&domain->alice_oc_lock);
-	INIT_DELAYED_WORK(&domain->alice_oc_work, alice_oc_workfn);
-	domain->alice_oc_armed = true;
-	domain->alice_oc_cooldown = jiffies;
-#endif
-
 	/*
-	 * V4 diagnostic profile: expose only exact rates already supplied by
-	 * Exynos CAL.  Do not read, write, offset or replace the ASV voltage
-	 * table here; the unmodified firmware/stock driver remains its owner.
+	 * Do not enable the old CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC path
+	 * in this profile. Only admit a rate within the firmware maximum,
+	 * and only when the exact CAL/ASV entry exists.
 	 */
-	if (IS_ENABLED(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC)) {
-		if (cpumask_weight(&domain->cpus) == 4 &&
-		    cpumask_test_cpu(0, &domain->cpus) &&
-		    cpumask_test_cpu(1, &domain->cpus) &&
-		    cpumask_test_cpu(2, &domain->cpus) &&
-		    cpumask_test_cpu(3, &domain->cpus))
-			alice_oc_target = 2106000;
-		else if (cpumask_weight(&domain->cpus) == 2 &&
-			 cpumask_test_cpu(4, &domain->cpus) &&
-			 cpumask_test_cpu(5, &domain->cpus))
-			alice_oc_target = 2400000;
-		else if (cpumask_weight(&domain->cpus) == 2 &&
-			 cpumask_test_cpu(6, &domain->cpus) &&
-			 cpumask_test_cpu(7, &domain->cpus))
-			alice_oc_target = 2912000;
-	}
+	if (alice_a55_oc_optin &&
+	    cpumask_weight(&domain->cpus) == 4 &&
+	    cpumask_test_cpu(0, &domain->cpus) &&
+	    cpumask_test_cpu(1, &domain->cpus) &&
+	    cpumask_test_cpu(2, &domain->cpus) &&
+	    cpumask_test_cpu(3, &domain->cpus) &&
+	    stock_max_freq < 2106000 &&
+	    cal_dfs_get_max_freq(domain->cal_id) >= 2106000)
+		alice_oc_target = 2106000;
 
-	if (alice_oc_target > stock_max_freq) {
+	if (alice_oc_target) {
+		unsigned int *volt_table;
+
 		rate_table = kcalloc(domain->table_size, sizeof(*rate_table),
 				     GFP_KERNEL);
-		if (rate_table) {
+		volt_table = kcalloc(domain->table_size, sizeof(*volt_table),
+				     GFP_KERNEL);
+		if (rate_table && volt_table) {
 			cal_dfs_get_rate_table(domain->cal_id, rate_table);
+			cal_dfs_get_asv_table(domain->cal_id, volt_table);
 			for (index = 0; index < domain->table_size; index++) {
-				if (rate_table[index] != alice_oc_target)
+				if (rate_table[index] != alice_oc_target ||
+				    !volt_table[index])
 					continue;
-
+				alice_a55_native_max = stock_max_freq;
 				domain->max_freq = alice_oc_target;
-				pr_info("ALice V4 OC: CPUs %*pbl enabled %u kHz; voltage table untouched\n",
-					cpumask_pr_args(&domain->cpus),
-					alice_oc_target);
+				pr_info("ALice R16: optional A55 ceiling %u kHz (boot QoS native %u kHz)\n",
+					alice_oc_target, stock_max_freq);
 				break;
 			}
 		}
-
-		if (domain->max_freq != alice_oc_target)
-			pr_warn("ALice V4 OC: CPUs %*pbl lack exact %u kHz CAL rate; retaining %u kHz\n",
-				cpumask_pr_args(&domain->cpus),
-				alice_oc_target, stock_max_freq);
-
+		kfree(volt_table);
 		kfree(rate_table);
 	}
 
