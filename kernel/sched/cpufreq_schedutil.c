@@ -31,7 +31,9 @@ unsigned long boosted_cpu_util(int cpu);
 extern unsigned int exynos_alice_native_cap(unsigned int cpu);
 extern unsigned int exynos_alice_ego_cap(struct cpufreq_policy *policy);
 extern void exynos_alice_oc_update(unsigned int cpu, bool high, bool low);
+#endif
 
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 struct alice_race_state {
 	u64 since, until, next;
 	bool tracking;
@@ -46,6 +48,7 @@ struct sugov_tunables {
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	/* Packed Q10 min/max: single atomic read of a coherent pair. */
 	unsigned int alice_util_bounds;
+	unsigned int alice_native_race;
 #endif
 };
 
@@ -72,8 +75,9 @@ struct sugov_policy {
 	bool work_in_progress;
 
 	bool need_freq_update;
-#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	struct alice_race_state alice_race;
+	unsigned long alice_race_enable_after;
 #endif
 };
 
@@ -86,8 +90,10 @@ struct sugov_cpu {
 	unsigned int iowait_boost;
 	unsigned int iowait_boost_max;
 	u64 last_update;
-#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	unsigned long alice_raw_util, alice_raw_max;
+#endif
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
 	u64 alice_last_io;
 #endif
 
@@ -501,7 +507,7 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, unsigned long *util,
 	}
 }
 
-#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 /* Peak and summed demand use native-capacity percentages, not app hints. */
 static unsigned int alice_race_budget_ms(unsigned long peak, unsigned long total)
 {
@@ -545,6 +551,19 @@ static bool alice_race_update(struct alice_race_state *race, u64 time,
 	return alice_race_active(race, time);
 }
 #endif /* ALICE_ADAPTIVE_RACE */
+
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+/* Automatic native race only after a quiet initialization interval. */
+static bool alice_native_race_enabled(struct sugov_policy *sg_policy)
+{
+	return system_state == SYSTEM_RUNNING &&
+	       time_after_eq(jiffies, sg_policy->alice_race_enable_after) &&
+	       cpumask_first(sg_policy->policy->related_cpus) == 0 &&
+	       cpumask_weight(sg_policy->policy->related_cpus) == 4 &&
+	       READ_ONCE(sg_policy->tunables->alice_native_race) &&
+	       (READ_ONCE(sg_policy->tunables->alice_util_bounds) >> 16) == 1024;
+}
+#endif
 
 static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 {
@@ -598,66 +617,54 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 		sugov_iowait_boost(j_sg_cpu, &util, &max);
 	}
 
-	#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-	/* Adaptive race window; the driver still enforces all limits. */
-	if ((READ_ONCE(sg_policy->tunables->alice_util_bounds) >> 16) == 1024 &&
+	#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	/* Use the existing EMS picker and driver resolution, not an OC cap. */
+	if (alice_native_race_enabled(sg_policy) &&
 	    alice_race_active(&sg_policy->alice_race, time))
-		return exynos_alice_ego_cap(policy);
+		util = max;
 #endif
 	return get_next_freq(sg_policy, util, max, work);
 }
 
-#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-/* Raw EMS utilization only. Neither schedtune, frequency-variant nor
- * I/O boost can open the OC gate. Require 2 ms of real demand.
- */
-static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+/* Native-only race: measured load, no ACME workqueue or QoS manipulation. */
+static void alice_native_race_update(struct sugov_policy *sg_policy, u64 time)
 {
 	struct cpufreq_policy *policy = sg_policy->policy;
-	unsigned int native = exynos_alice_native_cap(policy->cpu);
 	unsigned long peak = 0, total = 0;
-	bool low_known = true, active;
+	bool low_known = true;
 	int cpu;
 
-	/* Track heavy-load episodes even if CAL has no extra OC OPP. */
-	if (!native) {
+	if (!alice_native_race_enabled(sg_policy)) {
 		memset(&sg_policy->alice_race, 0, sizeof(sg_policy->alice_race));
-		return;
-	}
-
-	if ((READ_ONCE(sg_policy->tunables->alice_util_bounds) >> 16) < 1024) {
-		sg_policy->alice_race.until = 0;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
 		exynos_alice_oc_update(policy->cpu, false, false);
+#endif
 		return;
 	}
-
-	for_each_cpu_and(cpu, policy->related_cpus, cpu_online_mask) {
+	for_each_cpu_and(cpu, policy->cpus, cpu_online_mask) {
 		struct sugov_cpu *sc = &per_cpu(sugov_cpu, cpu);
 		unsigned long ratio;
 
-		/* An idle CPU has no runnable work, even if its last PELT
-		 * sample has not decayed yet. Preserve native idle entry.
-		 */
 		if (idle_cpu(cpu))
 			continue;
 		if (!sc->alice_raw_max || time - sc->last_update > 20 * NSEC_PER_MSEC) {
-			/* A missing sample from a busy CPU is not evidence
-			 * that this load episode has ended. Do not rearm OC.
-			 */
-			if (!idle_cpu(cpu))
-				low_known = false;
+			low_known = false;
 			continue;
 		}
-		ratio = div64_u64((u64)sc->alice_raw_util * 100 *
-				policy->cpuinfo.max_freq,
-				(u64)sc->alice_raw_max * native);
+		ratio = div64_u64((u64)sc->alice_raw_util * 100,
+				 sc->alice_raw_max);
 		peak = max(peak, ratio);
 		total += min(ratio, 100UL);
 	}
-	active = alice_race_update(&sg_policy->alice_race, time, peak, total, low_known);
+	alice_race_update(&sg_policy->alice_race, time, peak, total, low_known);
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Only ACME-admitted A55 OC; no separate race path to the driver. */
 	exynos_alice_oc_update(policy->cpu,
-		active && time - sg_policy->alice_race.since >= 2 * NSEC_PER_MSEC,
+		alice_race_active(&sg_policy->alice_race, time) &&
+		time - sg_policy->alice_race.since >= 2 * NSEC_PER_MSEC,
 		low_known && peak < 70);
+#endif
 }
 #endif
 
@@ -679,11 +686,15 @@ static void sugov_update_shared(struct update_util_data *hook, u64 time,
 
 	sugov_set_iowait_boost(sg_cpu, time, flags);
 	sg_cpu->last_update = time;
-#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-	sg_cpu->alice_raw_max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
-	sg_cpu->alice_raw_util = min(ml_cpu_util_measured(sg_cpu->cpu) +
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	if (alice_native_race_enabled(sg_policy)) {
+		sg_cpu->alice_raw_max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
+		sg_cpu->alice_raw_util = min(ml_cpu_util_measured(sg_cpu->cpu) +
 			sched_get_rt_rq_util(sg_cpu->cpu), sg_cpu->alice_raw_max);
-	alice_ego_update_oc(sg_policy, time);
+	} else {
+		sg_cpu->alice_raw_max = 0;
+	}
+	alice_native_race_update(sg_policy, time);
 #endif
 
 	if (sugov_should_update_freq(sg_policy, time)) {
@@ -883,6 +894,23 @@ static ssize_t alice_util_bounds_store(struct gov_attr_set *attr_set,
 	return count;
 }
 static struct governor_attr alice_util_bounds = __ATTR_RW(alice_util_bounds);
+
+static ssize_t alice_native_race_show(struct gov_attr_set *attr_set, char *buf)
+{
+	return sprintf(buf, "%u\n", READ_ONCE(to_sugov_tunables(attr_set)->alice_native_race));
+}
+
+static ssize_t alice_native_race_store(struct gov_attr_set *attr_set,
+				     const char *buf, size_t count)
+{
+	unsigned int value;
+
+	if (kstrtouint(buf, 10, &value) || value > 1)
+		return -EINVAL;
+	WRITE_ONCE(to_sugov_tunables(attr_set)->alice_native_race, value);
+	return count;
+}
+static struct governor_attr alice_native_race = __ATTR_RW(alice_native_race);
 #endif
 
 static struct governor_attr up_rate_limit_us = __ATTR_RW(up_rate_limit_us);
@@ -893,6 +921,7 @@ static struct attribute *sugov_attributes[] = {
 	&down_rate_limit_us.attr,
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	&alice_util_bounds.attr,
+	&alice_native_race.attr,
 #endif
 	NULL
 };
@@ -993,6 +1022,7 @@ static struct sugov_tunables *sugov_tunables_alloc(struct sugov_policy *sg_polic
 	if (tunables) {
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 		tunables->alice_util_bounds = 1024U << 16;
+		tunables->alice_native_race = 1;
 #endif
 		gov_attr_set_init(&tunables->attr_set, &sg_policy->tunables_hook);
 		if (!have_governor_per_policy())
@@ -1135,7 +1165,9 @@ static int sugov_start(struct cpufreq_policy *policy)
 	sg_policy->work_in_progress = false;
 	sg_policy->need_freq_update = false;
 	sg_policy->cached_raw_freq = 0;
-#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	/* No timer/workqueue: check this deadline only on normal DVFS updates. */
+	sg_policy->alice_race_enable_after = jiffies + msecs_to_jiffies(120000);
 	memset(&sg_policy->alice_race, 0, sizeof(sg_policy->alice_race));
 #endif
 
