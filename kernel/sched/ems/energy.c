@@ -922,7 +922,8 @@ unsigned int ems_ego_pick_energy_aware(unsigned int cpu, unsigned long util,
 				unsigned int min_freq, unsigned int max_freq)
 {
 	struct energy_table *table;
-	unsigned long required, max_capacity;
+	unsigned long required, max_capacity, headroom;
+	u64 scaled_util, denom;
 	unsigned int best_freq = 0, ceiling = 0;
 	u64 best_cost = U64_MAX, org_freq;
 	int i;
@@ -939,11 +940,17 @@ unsigned int ems_ego_pick_energy_aware(unsigned int cpu, unsigned long util,
 		return 0;
 
 	util = min(util, max_util);
+	/* Small margin at light load, up to the former ~12% margin at
+	 * saturation. Demand still comes from native EMS/UTIL_EST; no
+	 * fixed battery/performance split or new timer is introduced.
+	 */
+	headroom = 104 + div64_u64((u64)util * 8, max_util);
+	scaled_util = (u64)util * headroom;
+	denom = (u64)max_util * 100;
 	required = min_t(unsigned long, max_capacity,
-		div64_u64((u64)util * max_capacity * 9 + (u64)max_util * 8 - 1,
-			  (u64)max_util * 8));
+		div64_u64(scaled_util * max_capacity + denom - 1, denom));
 	org_freq = div64_u64((u64)table->states[table->nr_states - 1].frequency *
-			     util * 112, (u64)max_util * 100);
+			     scaled_util, denom);
 
 	for (i = 0; i < table->nr_states; i++) {
 		const struct energy_state *state = &table->states[i];
