@@ -83,6 +83,8 @@ jobs:
           ! grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
           grep -Fq '(s64)sg_exynos->expired_time * USEC_PER_MSEC' kernel/sched/cpufreq_schedutil.c
           grep -Fq 'if (sleep_time.tv_sec < 0)' kernel/power/wakeup_reason.c
+          grep -Fq 'ret = fimc_is_sensor_write16(client, 0x0100, 0x0100);' drivers/media/platform/exynos/fimc-is2/sensor/module_framework/cis/fimc-is-cis-3m3.c
+          grep -Fq 'ret = fimc_is_sensor_write16(client, 0x0100, 0x00);' drivers/media/platform/exynos/fimc-is2/sensor/module_framework/cis/fimc-is-cis-3m3.c
           git diff --check
 
       - name: Test EGO picker on host
