@@ -77,6 +77,7 @@ struct sugov_policy {
 	bool need_freq_update;
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	struct alice_race_state alice_race;
+	unsigned long alice_race_enable_after;
 #endif
 };
 
@@ -552,10 +553,12 @@ static bool alice_race_update(struct alice_race_state *race, u64 time,
 #endif /* ALICE_ADAPTIVE_RACE */
 
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
-/* Diagnostic opt-in: only the little cluster, never an above-native OPP. */
+/* Automatic native race only after a quiet initialization interval. */
 static bool alice_native_race_enabled(struct sugov_policy *sg_policy)
 {
 	return !IS_ENABLED(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) &&
+	       system_state == SYSTEM_RUNNING &&
+	       time_after_eq(jiffies, sg_policy->alice_race_enable_after) &&
 	       cpumask_first(sg_policy->policy->related_cpus) == 0 &&
 	       cpumask_weight(sg_policy->policy->related_cpus) == 4 &&
 	       READ_ONCE(sg_policy->tunables->alice_native_race) &&
@@ -1010,7 +1013,7 @@ static struct sugov_tunables *sugov_tunables_alloc(struct sugov_policy *sg_polic
 	if (tunables) {
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 		tunables->alice_util_bounds = 1024U << 16;
-		tunables->alice_native_race = 0;
+		tunables->alice_native_race = 1;
 #endif
 		gov_attr_set_init(&tunables->attr_set, &sg_policy->tunables_hook);
 		if (!have_governor_per_policy())
@@ -1154,6 +1157,8 @@ static int sugov_start(struct cpufreq_policy *policy)
 	sg_policy->need_freq_update = false;
 	sg_policy->cached_raw_freq = 0;
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	/* No timer/workqueue: check this deadline only on normal DVFS updates. */
+	sg_policy->alice_race_enable_after = jiffies + msecs_to_jiffies(120000);
 	memset(&sg_policy->alice_race, 0, sizeof(sg_policy->alice_race));
 #endif
 
