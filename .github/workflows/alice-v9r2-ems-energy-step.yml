@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R11 AutoRace (experimental build)
+name: ALice S10+ Energy Aware R12 OCRepair (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r11-auto-native-race-20261202
+      - alice-s10plus-r12-oc-repair-20261202
   workflow_dispatch:
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
 
       - name: Verify isolated V9 source profile
         run: |
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' arch/arm64/configs/beyond2lte.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' arch/arm64/configs/beyond2lte.config
@@ -103,10 +103,10 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R11-AutoRace"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R12-OCRepair"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' out/.config
           grep -q '^CONFIG_LRU_GEN=y$' out/.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' out/.config
@@ -124,9 +124,11 @@ jobs:
           grep -Fq 'tunables->alice_native_race = 1;' kernel/sched/cpufreq_schedutil.c
           grep -Fq 'time_after_eq(jiffies, sg_policy->alice_race_enable_after)' kernel/sched/cpufreq_schedutil.c
           grep -Fq 'msecs_to_jiffies(120000)' kernel/sched/cpufreq_schedutil.c
-          ! nm out/vmlinux | grep ' exynos_alice_oc_update$'
-          ! nm out/vmlinux | grep ' exynos_alice_ego_cap$'
-          ! nm out/vmlinux | grep ' alice_oc_workfn$'
+          grep -Fq 'boot_qos = min(boot_qos, domain->alice_stock_max);' drivers/cpufreq/exynos-acme.c
+          ! grep -Eq 'alice_oc_target = (2400000|2912000)' drivers/cpufreq/exynos-acme.c
+          nm out/vmlinux | grep ' exynos_alice_oc_update$'
+          nm out/vmlinux | grep ' exynos_alice_ego_cap$'
+          nm out/vmlinux | grep ' alice_oc_workfn$'
           strings out/vmlinux | grep -q '^energy_aware$'
           grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
           grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
@@ -155,8 +157,8 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R11_AutoRace_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R11_AutoRace_REPO_BOOT_UNVERIFIED.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R12_OCRepair_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R12_OCRepair_REPO_BOOT_UNVERIFIED.img
           cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
@@ -168,6 +170,6 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R11-AutoRace-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R12-OCRepair-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error

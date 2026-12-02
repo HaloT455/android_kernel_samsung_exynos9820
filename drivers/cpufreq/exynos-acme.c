@@ -60,8 +60,8 @@ static struct exynos_cpufreq_domain *find_domain(unsigned int cpu)
 }
 
 #if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-#define ALICE_OC_BURST_MS 40
-#define ALICE_OC_COOLDOWN_MS 240
+#define ALICE_OC_BURST_MS 20
+#define ALICE_OC_COOLDOWN_MS 500
 #define ALICE_OC_FRESH_MS 20
 #define ALICE_OC_TEMP_MC 60000
 
@@ -86,7 +86,8 @@ static bool alice_oc_cool(void)
 
 static bool alice_oc_window(struct exynos_cpufreq_domain *domain)
 {
-	return READ_ONCE(domain->alice_oc_active) &&
+	return system_state == SYSTEM_RUNNING &&
+	       READ_ONCE(domain->alice_oc_active) &&
 	       READ_ONCE(domain->alice_oc_demand) &&
 	       !READ_ONCE(domain->alice_oc_suspended) &&
 	       time_before(jiffies, READ_ONCE(domain->alice_oc_deadline));
@@ -143,7 +144,8 @@ static void alice_oc_workfn(struct work_struct *work)
 
 	cool = alice_oc_cool();
 	spin_lock_irqsave(&domain->alice_oc_lock, flags);
-	if (!cool || !domain->alice_oc_demand || domain->alice_oc_suspended ||
+	if (system_state != SYSTEM_RUNNING || !cool ||
+	    !domain->alice_oc_demand || domain->alice_oc_suspended ||
 	    !READ_ONCE(domain->enabled) ||
 	    time_after(jiffies, domain->alice_oc_last_high +
 				 msecs_to_jiffies(ALICE_OC_FRESH_MS))) {
@@ -187,7 +189,8 @@ void exynos_alice_oc_update(unsigned int cpu, bool high, bool low)
 		domain->alice_oc_armed = true;
 	if (high)
 		domain->alice_oc_last_high = jiffies;
-	if (high && domain->alice_oc_armed && !domain->alice_oc_pending &&
+	if (system_state == SYSTEM_RUNNING && high &&
+	    domain->alice_oc_armed && !domain->alice_oc_pending &&
 	    !domain->alice_oc_suspended &&
 	    time_after_eq(jiffies, domain->alice_oc_cooldown)) {
 		domain->alice_oc_armed = false;
@@ -869,6 +872,8 @@ static int exynos_cpufreq_pm_qos_callback(struct notifier_block *nb,
 
 	if (pm_qos_class == domain->pm_qos_max_class)
 		update_qos_capacity(cpumask_first(&domain->cpus), val, policy->cpuinfo.max_freq);
+	/* Balance the reference on every notifier return path. */
+	cpufreq_cpu_put(policy);
 
 	ret = need_update_freq(domain, pm_qos_class, val);
 	if (ret < 0)
@@ -1332,6 +1337,10 @@ static __init void set_boot_qos(struct exynos_cpufreq_domain *domain)
 	 * between max frequency of domain and the value defined in device tree.
 	 */
 	boot_qos = domain->max_freq;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* A custom OPP must never become a mandatory boot minimum. */
+	boot_qos = min(boot_qos, domain->alice_stock_max);
+#endif
 	if (!of_property_read_u32(dn, "pm_qos-booting", &val))
 		boot_qos = min(boot_qos, val);
 
@@ -1532,6 +1541,7 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 	unsigned int index;
 	unsigned int stock_max_freq;
 	unsigned long *rate_table = NULL;
+	unsigned int *alice_volt_table = NULL;
 	int ret;
 
 	mutex_init(&domain->lock);
@@ -1569,30 +1579,27 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 	 * Exynos CAL.  Do not read, write, offset or replace the ASV voltage
 	 * table here; the unmodified firmware/stock driver remains its owner.
 	 */
-	if (IS_ENABLED(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC)) {
-		if (cpumask_weight(&domain->cpus) == 4 &&
-		    cpumask_test_cpu(0, &domain->cpus) &&
-		    cpumask_test_cpu(1, &domain->cpus) &&
-		    cpumask_test_cpu(2, &domain->cpus) &&
-		    cpumask_test_cpu(3, &domain->cpus))
-			alice_oc_target = 2106000;
-		else if (cpumask_weight(&domain->cpus) == 2 &&
-			 cpumask_test_cpu(4, &domain->cpus) &&
-			 cpumask_test_cpu(5, &domain->cpus))
-			alice_oc_target = 2400000;
-		else if (cpumask_weight(&domain->cpus) == 2 &&
-			 cpumask_test_cpu(6, &domain->cpus) &&
-			 cpumask_test_cpu(7, &domain->cpus))
-			alice_oc_target = 2912000;
-	}
+	/* After the R8 hardlockup, admit an extra OPP only for A55.
+	 * A75 and M4 retain the original CAL/DT/vendor-boost limits.
+	 */
+	if (IS_ENABLED(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) &&
+	    cpumask_weight(&domain->cpus) == 4 &&
+	    cpumask_test_cpu(0, &domain->cpus) &&
+	    cpumask_test_cpu(1, &domain->cpus) &&
+	    cpumask_test_cpu(2, &domain->cpus) &&
+	    cpumask_test_cpu(3, &domain->cpus))
+		alice_oc_target = 2106000;
 
 	if (alice_oc_target > stock_max_freq) {
 		rate_table = kcalloc(domain->table_size, sizeof(*rate_table),
 				     GFP_KERNEL);
-		if (rate_table) {
+		alice_volt_table = kcalloc(domain->table_size,
+					  sizeof(*alice_volt_table), GFP_KERNEL);
+		if (rate_table && alice_volt_table) {
 			cal_dfs_get_rate_table(domain->cal_id, rate_table);
+			cal_dfs_get_asv_table(domain->cal_id, alice_volt_table);
 			for (index = 0; index < domain->table_size; index++) {
-				if (rate_table[index] != alice_oc_target)
+				if (rate_table[index] != alice_oc_target || !alice_volt_table[index])
 					continue;
 
 				domain->max_freq = alice_oc_target;
@@ -1608,6 +1615,7 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 				cpumask_pr_args(&domain->cpus),
 				alice_oc_target, stock_max_freq);
 
+		kfree(alice_volt_table);
 		kfree(rate_table);
 	}
 

@@ -556,11 +556,8 @@ static bool alice_race_update(struct alice_race_state *race, u64 time,
 /* Automatic native race only after a quiet initialization interval. */
 static bool alice_native_race_enabled(struct sugov_policy *sg_policy)
 {
-	return !IS_ENABLED(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) &&
-	       system_state == SYSTEM_RUNNING &&
+	return system_state == SYSTEM_RUNNING &&
 	       time_after_eq(jiffies, sg_policy->alice_race_enable_after) &&
-	       cpumask_first(sg_policy->policy->related_cpus) == 0 &&
-	       cpumask_weight(sg_policy->policy->related_cpus) == 4 &&
 	       READ_ONCE(sg_policy->tunables->alice_native_race) &&
 	       (READ_ONCE(sg_policy->tunables->alice_util_bounds) >> 16) == 1024;
 }
@@ -638,6 +635,9 @@ static void alice_native_race_update(struct sugov_policy *sg_policy, u64 time)
 
 	if (!alice_native_race_enabled(sg_policy)) {
 		memset(&sg_policy->alice_race, 0, sizeof(sg_policy->alice_race));
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+		exynos_alice_oc_update(policy->cpu, false, false);
+#endif
 		return;
 	}
 	for_each_cpu_and(cpu, policy->cpus, cpu_online_mask) {
@@ -656,6 +656,13 @@ static void alice_native_race_update(struct sugov_policy *sg_policy, u64 time)
 		total += min(ratio, 100UL);
 	}
 	alice_race_update(&sg_policy->alice_race, time, peak, total, low_known);
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Only ACME-admitted A55 OC; no separate race path to the driver. */
+	exynos_alice_oc_update(policy->cpu,
+		alice_race_active(&sg_policy->alice_race, time) &&
+		time - sg_policy->alice_race.since >= 2 * NSEC_PER_MSEC,
+		low_known && peak < 70);
+#endif
 }
 #endif
 
