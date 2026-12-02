@@ -328,6 +328,13 @@ static ssize_t last_suspend_time_show(struct kobject *kobj,
 
 	/* sleep_time = total_time - suspend_resume_time */
 	sleep_time = timespec64_sub(total_time, suspend_resume_time);
+	/* Separate clock reads can yield a small negative duration on abort.
+	 * Never export a negative timespec through the unsigned sysfs ABI.
+	 */
+	if (sleep_time.tv_sec < 0)
+		sleep_time = (struct timespec64){ 0, 0 };
+	if (suspend_resume_time.tv_sec < 0)
+		suspend_resume_time = (struct timespec64){ 0, 0 };
 
 	/* Export suspend_resume_time and sleep_time in pair here. */
 	return sprintf(buf, "%llu.%09lu %llu.%09lu\n",
@@ -355,10 +362,11 @@ static int wakeup_reason_pm_event(struct notifier_block *notifier,
 {
 	switch (pm_event) {
 	case PM_SUSPEND_PREPARE:
-		/* monotonic time since boot */
-		last_monotime = ktime_get();
-		/* monotonic time since boot including the time spent in suspend */
+		/* Bracket monotonic samples with boottime samples to avoid
+		 * negative sleep durations caused by sampling skew.
+		 */
 		last_stime = ktime_get_boottime();
+		last_monotime = ktime_get();
 		clear_wakeup_reasons();
 		break;
 	case PM_POST_SUSPEND:
