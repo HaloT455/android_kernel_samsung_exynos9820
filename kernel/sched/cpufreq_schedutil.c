@@ -31,6 +31,11 @@ unsigned long boosted_cpu_util(int cpu);
 extern unsigned int exynos_alice_native_cap(unsigned int cpu);
 extern unsigned int exynos_alice_ego_cap(struct cpufreq_policy *policy);
 extern void exynos_alice_oc_update(unsigned int cpu, bool high, bool low);
+
+struct alice_race_state {
+	u64 since, until, next;
+	bool tracking;
+};
 #endif
 
 
@@ -64,8 +69,7 @@ struct sugov_policy {
 
 	bool need_freq_update;
 #if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-	u64 alice_high_since;
-	bool alice_high_tracking;
+	struct alice_race_state alice_race;
 #endif
 };
 
@@ -483,6 +487,51 @@ static void sugov_iowait_boost(struct sugov_cpu *sg_cpu, unsigned long *util,
 	}
 }
 
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+/* Peak and summed demand use native-capacity percentages, not app hints. */
+static unsigned int alice_race_budget_ms(unsigned long peak, unsigned long total)
+{
+	if (peak < 80)
+		return 0;
+	if (total >= 160)
+		return peak >= 95 ? 40 : 28;
+	return peak >= 95 ? 20 : 12;
+}
+
+static bool alice_race_active(const struct alice_race_state *race, u64 time)
+{
+	return race->tracking && time >= race->since && time < race->until;
+}
+
+static bool alice_race_update(struct alice_race_state *race, u64 time,
+			     unsigned long peak, unsigned long total,
+			     bool low_known)
+{
+	unsigned int budget;
+
+	if (peak < 80) {
+		/* End the burst on falling demand, but do not admit another
+		 * episode on a noisy or missing sample near the threshold.
+		 */
+		race->until = 0;
+		if (low_known && peak < 70)
+			race->tracking = false;
+		return false;
+	}
+	if (!race->tracking) {
+		race->tracking = true;
+		race->since = time;
+		race->until = 0;
+		if (time >= race->next) {
+			budget = alice_race_budget_ms(peak, total);
+			race->until = time + (u64)budget * NSEC_PER_MSEC;
+			race->next = race->until + 120 * NSEC_PER_MSEC;
+		}
+	}
+	return alice_race_active(race, time);
+}
+#endif /* ALICE_ADAPTIVE_RACE */
+
 static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 {
 	struct sugov_policy *sg_policy = sg_cpu->sg_policy;
@@ -535,12 +584,8 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 	}
 
 	#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-	/* Race to idle only during the first 40 ms of a real heavy-load
-	 * episode. The driver still enforces native/thermal/QoS caps.
-	 * Do not prolong the burst for a sustained workload.
-	 */
-	if (sg_policy->alice_high_tracking &&
-	    time - sg_policy->alice_high_since < 40 * NSEC_PER_MSEC)
+	/* Adaptive race window; the driver still enforces all limits. */
+	if (alice_race_active(&sg_policy->alice_race, time))
 		return exynos_alice_ego_cap(policy);
 #endif
 	return get_next_freq(sg_policy, util, max, work);
@@ -554,13 +599,13 @@ static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
 {
 	struct cpufreq_policy *policy = sg_policy->policy;
 	unsigned int native = exynos_alice_native_cap(policy->cpu);
-	unsigned long peak = 0;
-	bool low_known = true;
+	unsigned long peak = 0, total = 0;
+	bool low_known = true, active;
 	int cpu;
 
 	/* Track heavy-load episodes even if CAL has no extra OC OPP. */
 	if (!native) {
-		sg_policy->alice_high_tracking = false;
+		memset(&sg_policy->alice_race, 0, sizeof(sg_policy->alice_race));
 		return;
 	}
 
@@ -581,18 +626,12 @@ static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
 				policy->cpuinfo.max_freq,
 				(u64)sc->alice_raw_max * native);
 		peak = max(peak, ratio);
+		total += min(ratio, 100UL);
 	}
-	if (peak >= 80) {
-		if (!sg_policy->alice_high_tracking) {
-			sg_policy->alice_high_since = time;
-			sg_policy->alice_high_tracking = true;
-		}
-		exynos_alice_oc_update(policy->cpu,
-			time - sg_policy->alice_high_since >= 2 * NSEC_PER_MSEC, false);
-	} else {
-		sg_policy->alice_high_tracking = false;
-		exynos_alice_oc_update(policy->cpu, false, low_known && peak < 70);
-	}
+	active = alice_race_update(&sg_policy->alice_race, time, peak, total, low_known);
+	exynos_alice_oc_update(policy->cpu,
+		active && time - sg_policy->alice_race.since >= 2 * NSEC_PER_MSEC,
+		low_known && peak < 70);
 }
 #endif
 
@@ -1041,7 +1080,7 @@ static int sugov_start(struct cpufreq_policy *policy)
 	sg_policy->need_freq_update = false;
 	sg_policy->cached_raw_freq = 0;
 #if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
-	sg_policy->alice_high_tracking = false;
+	memset(&sg_policy->alice_race, 0, sizeof(sg_policy->alice_race));
 #endif
 
 	for_each_cpu(cpu, policy->cpus) {
