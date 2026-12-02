@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R14 CameraStability (experimental build)
+name: ALice S10+ Energy Aware R15 A55Only (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r14-camera-stability-20261202
+      - alice-s10plus-r15-a55-only-20261202
   workflow_dispatch:
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
 
       - name: Verify isolated V9 source profile
         run: |
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' arch/arm64/configs/beyond2lte.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' arch/arm64/configs/beyond2lte.config
@@ -88,7 +88,7 @@ jobs:
       - name: Test EGO picker on host
         run: python3 .github/scripts/test-alice-ego-r1.py
 
-      - name: Test dormant adaptive race source on host
+      - name: Test adaptive race source on host
         run: python3 .github/scripts/test-alice-adaptive-race.py
 
       - name: Build beyond2lte V9
@@ -103,7 +103,7 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R14-CameraStability"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R15-A55Only"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
           test -s build/out/beyond2lte/dtb.img
@@ -111,7 +111,7 @@ jobs:
           test "$(fdtget -t u "$dtb" /mali@18500000 gpu_max_clock)" = 650000
           test "$(fdtget -t u "$dtb" /mali@18500000 gpu_max_clock_limit)" = 650000
           test "$(fdtget -t u "$dtb" /mali@18500000 gpu_min_clock)" = 156000
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' out/.config
           grep -q '^CONFIG_LRU_GEN=y$' out/.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' out/.config
@@ -125,7 +125,60 @@ jobs:
           nm out/vmlinux | grep ' ems_ego_pick_energy_aware$'
           nm out/vmlinux | grep ' ml_cpu_util_measured$'
           strings out/vmlinux | grep -q '^alice_util_bounds$'
-          ! nm out/vmlinux | grep ' exynos_alice_oc_update$'
+          nm out/vmlinux | grep ' exynos_alice_oc_update
+          nm out/vmlinux | grep ' exynos_alice_ego_cap
+          nm out/vmlinux | grep ' alice_oc_workfn
+          strings out/vmlinux | grep -q '^energy_aware$'
+          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
+          nm out/vmlinux | grep -q 'lz4kd_encode'
+          nm out/vmlinux | grep -q 'lz4kd_decode'
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_MEMCG=y$' out/.config
+          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
+          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
+          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
+          test -s out/v9-linked-symbols.txt
+          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
+          grep -q ' susfs_init$' out/v9-linked-symbols.txt
+          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
+          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
+
+      - name: Collect V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        run: |
+          mkdir -p alice-v9-energy-step-artifacts
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
+          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
+          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
+          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
+
+      - name: Upload V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
+          path: alice-v9-energy-step-artifacts/
+          if-no-files-found: error
+
+          grep -Fq 'alice_oc_target = 2106000;' drivers/cpufreq/exynos-acme.c
+          test "$(grep -c 'alice_oc_target = [1-9]' drivers/cpufreq/exynos-acme.c)" = 1
+          grep -Fq 'cpumask_first(sg_policy->policy->related_cpus) == 0' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'cpumask_weight(sg_policy->policy->related_cpus) == 4' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'boot_qos = min(boot_qos, domain->alice_stock_max);' drivers/cpufreq/exynos-acme.c
           ! nm out/vmlinux | grep ' exynos_alice_ego_cap$'
           ! nm out/vmlinux | grep ' alice_oc_workfn$'
           strings out/vmlinux | grep -q '^energy_aware$'
@@ -156,20 +209,319 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R14_CameraStability_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R14_CameraStability_REPO_BOOT_UNVERIFIED.img
-          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R14_REPO_DTB.img
-          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R14_REPO_DTBO.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
           cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
           git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
-          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r14-sha256sums && mv /tmp/alice-r14-sha256sums SHA256SUMS)
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
 
       - name: Upload V9 artifacts
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R14-CameraStability-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
+          path: alice-v9-energy-step-artifacts/
+          if-no-files-found: error
+
+          ! nm out/vmlinux | grep ' alice_oc_workfn$'
+          strings out/vmlinux | grep -q '^energy_aware$'
+          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
+          nm out/vmlinux | grep -q 'lz4kd_encode'
+          nm out/vmlinux | grep -q 'lz4kd_decode'
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_MEMCG=y$' out/.config
+          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
+          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
+          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
+          test -s out/v9-linked-symbols.txt
+          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
+          grep -q ' susfs_init$' out/v9-linked-symbols.txt
+          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
+          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
+
+      - name: Collect V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        run: |
+          mkdir -p alice-v9-energy-step-artifacts
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
+          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
+          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
+          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
+
+      - name: Upload V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
+          path: alice-v9-energy-step-artifacts/
+          if-no-files-found: error
+
+          grep -Fq 'alice_oc_target = 2106000;' drivers/cpufreq/exynos-acme.c
+          test "$(grep -c 'alice_oc_target = [1-9]' drivers/cpufreq/exynos-acme.c)" = 1
+          grep -Fq 'cpumask_first(sg_policy->policy->related_cpus) == 0' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'cpumask_weight(sg_policy->policy->related_cpus) == 4' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'boot_qos = min(boot_qos, domain->alice_stock_max);' drivers/cpufreq/exynos-acme.c
+          ! nm out/vmlinux | grep ' exynos_alice_ego_cap$'
+          ! nm out/vmlinux | grep ' alice_oc_workfn$'
+          strings out/vmlinux | grep -q '^energy_aware$'
+          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
+          nm out/vmlinux | grep -q 'lz4kd_encode'
+          nm out/vmlinux | grep -q 'lz4kd_decode'
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_MEMCG=y$' out/.config
+          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
+          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
+          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
+          test -s out/v9-linked-symbols.txt
+          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
+          grep -q ' susfs_init$' out/v9-linked-symbols.txt
+          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
+          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
+
+      - name: Collect V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        run: |
+          mkdir -p alice-v9-energy-step-artifacts
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
+          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
+          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
+          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
+
+      - name: Upload V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
+          path: alice-v9-energy-step-artifacts/
+          if-no-files-found: error
+
+          strings out/vmlinux | grep -q '^energy_aware$'
+          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
+          nm out/vmlinux | grep -q 'lz4kd_encode'
+          nm out/vmlinux | grep -q 'lz4kd_decode'
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_MEMCG=y$' out/.config
+          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
+          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
+          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
+          test -s out/v9-linked-symbols.txt
+          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
+          grep -q ' susfs_init$' out/v9-linked-symbols.txt
+          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
+          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
+
+      - name: Collect V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        run: |
+          mkdir -p alice-v9-energy-step-artifacts
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
+          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
+          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
+          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
+
+      - name: Upload V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
+          path: alice-v9-energy-step-artifacts/
+          if-no-files-found: error
+
+          grep -Fq 'alice_oc_target = 2106000;' drivers/cpufreq/exynos-acme.c
+          test "$(grep -c 'alice_oc_target = [1-9]' drivers/cpufreq/exynos-acme.c)" = 1
+          grep -Fq 'cpumask_first(sg_policy->policy->related_cpus) == 0' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'cpumask_weight(sg_policy->policy->related_cpus) == 4' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'boot_qos = min(boot_qos, domain->alice_stock_max);' drivers/cpufreq/exynos-acme.c
+          ! nm out/vmlinux | grep ' exynos_alice_ego_cap$'
+          ! nm out/vmlinux | grep ' alice_oc_workfn$'
+          strings out/vmlinux | grep -q '^energy_aware$'
+          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
+          nm out/vmlinux | grep -q 'lz4kd_encode'
+          nm out/vmlinux | grep -q 'lz4kd_decode'
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_MEMCG=y$' out/.config
+          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
+          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
+          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
+          test -s out/v9-linked-symbols.txt
+          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
+          grep -q ' susfs_init$' out/v9-linked-symbols.txt
+          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
+          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
+
+      - name: Collect V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        run: |
+          mkdir -p alice-v9-energy-step-artifacts
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
+          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
+          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
+          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
+
+      - name: Upload V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
+          path: alice-v9-energy-step-artifacts/
+          if-no-files-found: error
+
+          ! nm out/vmlinux | grep ' alice_oc_workfn$'
+          strings out/vmlinux | grep -q '^energy_aware$'
+          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
+          nm out/vmlinux | grep -q 'lz4kd_encode'
+          nm out/vmlinux | grep -q 'lz4kd_decode'
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_MEMCG=y$' out/.config
+          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
+          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
+          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
+          test -s out/v9-linked-symbols.txt
+          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
+          grep -q ' susfs_init$' out/v9-linked-symbols.txt
+          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
+          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
+
+      - name: Collect V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        run: |
+          mkdir -p alice-v9-energy-step-artifacts
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
+          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
+          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
+          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
+
+      - name: Upload V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
+          path: alice-v9-energy-step-artifacts/
+          if-no-files-found: error
+
+          grep -Fq 'alice_oc_target = 2106000;' drivers/cpufreq/exynos-acme.c
+          test "$(grep -c 'alice_oc_target = [1-9]' drivers/cpufreq/exynos-acme.c)" = 1
+          grep -Fq 'cpumask_first(sg_policy->policy->related_cpus) == 0' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'cpumask_weight(sg_policy->policy->related_cpus) == 4' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'boot_qos = min(boot_qos, domain->alice_stock_max);' drivers/cpufreq/exynos-acme.c
+          ! nm out/vmlinux | grep ' exynos_alice_ego_cap$'
+          ! nm out/vmlinux | grep ' alice_oc_workfn$'
+          strings out/vmlinux | grep -q '^energy_aware$'
+          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
+          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
+          nm out/vmlinux | grep -q 'lz4kd_encode'
+          nm out/vmlinux | grep -q 'lz4kd_decode'
+          grep -q '^CONFIG_PSI=y$' out/.config
+          grep -q '^CONFIG_MEMCG=y$' out/.config
+          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
+          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
+          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
+          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
+          grep -q '^CONFIG_EROFS_FS=y$' out/.config
+          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
+          test -s out/v9-linked-symbols.txt
+          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
+          grep -q ' susfs_init$' out/v9-linked-symbols.txt
+          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
+          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
+
+      - name: Collect V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        run: |
+          mkdir -p alice-v9-energy-step-artifacts
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R15_A55Only_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R15_REPO_DTBO.img
+          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
+          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
+          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r15-sha256sums && mv /tmp/alice-r15-sha256sums SHA256SUMS)
+
+      - name: Upload V9 artifacts
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S10Plus-EnergyAware-R15-A55Only-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
