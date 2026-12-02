@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R2 IdleFix (experimental build)
+name: ALice S10+ Energy Aware R5 Idle AutoOC (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r2-idle-power-test-20261201
+      - alice-s10plus-r5-idle-autooc-20261202
   workflow_dispatch:
 
 jobs:
@@ -60,7 +60,7 @@ jobs:
 
       - name: Verify isolated V9 source profile
         run: |
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' arch/arm64/configs/beyond2lte.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' arch/arm64/configs/beyond2lte.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' arch/arm64/configs/beyond2lte.config
@@ -81,6 +81,8 @@ jobs:
           ! grep -q 'ksu_handle_sys_reboot' kernel/reboot.c
           ! grep -q 'ksu_handle_devpts' fs/devpts/inode.c
           ! grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
+          grep -Fq '(s64)sg_exynos->expired_time * USEC_PER_MSEC' kernel/sched/cpufreq_schedutil.c
+          grep -Fq 'if (sleep_time.tv_sec < 0)' kernel/power/wakeup_reason.c
           git diff --check
 
       - name: Test EGO picker on host
@@ -93,15 +95,15 @@ jobs:
           ./build.sh -m beyond2lte -k y -r n
 
       - name: Verify kernel, LMKD, KSU, SUSFS and MGLRU enabled + sucompat fix
-        if: ${{ always() && steps.kernel_build.outcome == 'success' }}
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R2-IdleFix"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R5-IdleAutoOC"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
+          grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' out/.config
           grep -q '^CONFIG_LRU_GEN=y$' out/.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
           grep -q '^# CONFIG_LRU_GEN_STATS is not set$' out/.config
@@ -113,6 +115,9 @@ jobs:
           ! grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_STEP=y$' out/.config
           grep -q '^CONFIG_SCHED_EMS=y$' out/.config
           nm out/vmlinux | grep ' ems_ego_pick_energy_aware$'
+          nm out/vmlinux | grep ' exynos_alice_oc_update$'
+          nm out/vmlinux | grep ' exynos_alice_ego_cap$'
+          nm out/vmlinux | grep ' alice_oc_workfn$'
           strings out/vmlinux | grep -q '^energy_aware$'
           grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
           grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
@@ -138,11 +143,11 @@ jobs:
           sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
 
       - name: Collect V9 artifacts
-        if: ${{ always() && steps.kernel_build.outcome == 'success' }}
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R2_IdleFix_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R2_IdleFix_REPO_BOOT_UNVERIFIED.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R5_IdleAutoOC_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R5_IdleAutoOC_REPO_BOOT_UNVERIFIED.img
           cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
@@ -151,9 +156,9 @@ jobs:
           sha256sum alice-v9-energy-step-artifacts/* > alice-v9-energy-step-artifacts/SHA256SUMS
 
       - name: Upload V9 artifacts
-        if: ${{ always() && steps.kernel_build.outcome == 'success' }}
+        if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R2-IdleFix-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R5-IdleAutoOC-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error

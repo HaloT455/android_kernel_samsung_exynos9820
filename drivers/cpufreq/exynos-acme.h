@@ -9,6 +9,8 @@
  */
 
 #include <linux/pm_qos.h>
+#include <linux/workqueue.h>
+#include <linux/spinlock.h>
 #include <soc/samsung/exynos-dm.h>
 #include "exynos-ufc.h"
 
@@ -61,6 +63,16 @@ struct exynos_cpufreq_domain {
 	unsigned int			boot_freq;
 	unsigned int			resume_freq;
 	unsigned int			old;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* ALice: separate, fail-closed OC ceiling. */
+	unsigned int alice_stock_max;
+	spinlock_t alice_oc_lock;
+	struct delayed_work alice_oc_work;
+	struct pm_qos_request alice_oc_qos;
+	bool alice_oc_armed, alice_oc_pending, alice_oc_active;
+	bool alice_oc_demand, alice_oc_suspended;
+	unsigned long alice_oc_last_high, alice_oc_deadline, alice_oc_cooldown;
+#endif
 
 	/* PM QoS class */
 	unsigned int			pm_qos_min_class;

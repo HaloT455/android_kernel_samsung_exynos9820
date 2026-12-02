@@ -27,6 +27,12 @@
 unsigned long boosted_cpu_util(int cpu);
 
 #define SUGOV_KTHREAD_PRIORITY	50
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+extern unsigned int exynos_alice_native_cap(unsigned int cpu);
+extern unsigned int exynos_alice_ego_cap(struct cpufreq_policy *policy);
+extern void exynos_alice_oc_update(unsigned int cpu, bool high, bool low);
+#endif
+
 
 struct sugov_tunables {
 	struct gov_attr_set attr_set;
@@ -57,6 +63,10 @@ struct sugov_policy {
 	bool work_in_progress;
 
 	bool need_freq_update;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	u64 alice_high_since;
+	bool alice_high_tracking;
+#endif
 };
 
 struct sugov_cpu {
@@ -68,6 +78,10 @@ struct sugov_cpu {
 	unsigned int iowait_boost;
 	unsigned int iowait_boost_max;
 	u64 last_update;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	unsigned long alice_raw_util, alice_raw_max;
+	u64 alice_last_io;
+#endif
 
 	/* The fields below are only needed when sharing a policy. */
 	unsigned long util;
@@ -330,10 +344,14 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 				policy->max : policy->cur;
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	unsigned int step_freq;
-
+	unsigned int ceiling = policy->max;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	ceiling = exynos_alice_ego_cap(policy);
+	freq = min(freq, ceiling);
+#endif
 	/* Native Exynos9820 EMS OPP power/capacity selection. */
 	step_freq = ems_ego_pick_energy_aware(policy->cpu, util, max, work,
-					policy->min, policy->max);
+					min(policy->min, ceiling), ceiling);
 	if (step_freq) {
 		freq = cpufreq_driver_resolve_freq(policy, step_freq);
 		trace_cpu_frequency_sugov(freq, util, policy->cpu);
@@ -344,11 +362,16 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 	/* Safe fallback until EMS energy table is available. */
 	#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	/* Early initialization only: bounded 12% fallback until EMS is ready. */
-	freq = (unsigned long)freq * 112 / 100 * util / max;
+	freq = min_t(unsigned long, ceiling,
+		(unsigned long)freq * 112 / 100 * util / max);
 #else
 	freq = (freq + (freq >> 2)) * util / max;
 #endif
-	if (freq == sg_policy->cached_raw_freq && sg_policy->next_freq != UINT_MAX)
+	if (freq == sg_policy->cached_raw_freq && sg_policy->next_freq != UINT_MAX
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	    && sg_policy->next_freq <= ceiling
+#endif
+	   )
 		return sg_policy->next_freq;
 	sg_policy->cached_raw_freq = freq;
 	freq = cpufreq_driver_resolve_freq(policy, freq);
@@ -377,6 +400,20 @@ static void sugov_get_util(unsigned long *util, unsigned long *max, int cpu)
 #ifdef CONFIG_SCHED_EMS
 	part_cpu_active_ratio(util, max, cpu);
 #endif
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Do not let stacked schedtune/PART hints masquerade as sustained
+	 * CPU demand. Preserve unboosted EMS + RT, and bound the extra
+	 * utilization in the scale PART returned. Task placement is untouched.
+	 */
+	if (max_cap && *max) {
+		unsigned long raw = min(ml_cpu_util(cpu) + rt, max_cap);
+		unsigned long scaled = div64_u64((u64)raw * *max, max_cap);
+		unsigned long extra = raw >= max_cap / 2 ? *max / 16 : *max / 8;
+
+		*util = clamp_t(unsigned long, *util, scaled,
+				min(*max, scaled + extra));
+	}
+#endif
 
 }
 
@@ -384,6 +421,9 @@ static void sugov_set_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 				   unsigned int flags)
 {
 	if (flags & SCHED_CPUFREQ_IOWAIT) {
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+		sg_cpu->alice_last_io = time;
+#endif
 		if (sg_cpu->iowait_boost_pending)
 			return;
 
@@ -393,8 +433,17 @@ static void sugov_set_iowait_boost(struct sugov_cpu *sg_cpu, u64 time,
 			sg_cpu->iowait_boost <<= 1;
 			if (sg_cpu->iowait_boost > sg_cpu->iowait_boost_max)
 				sg_cpu->iowait_boost = sg_cpu->iowait_boost_max;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+			/* I/O boosts never request OC and are capped at half native. */
+			sg_cpu->iowait_boost = min(sg_cpu->iowait_boost,
+				exynos_alice_native_cap(sg_cpu->cpu) / 2);
+#endif
 		} else {
 			sg_cpu->iowait_boost = sg_cpu->sg_policy->policy->min;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+			sg_cpu->iowait_boost = min(sg_cpu->iowait_boost,
+				exynos_alice_native_cap(sg_cpu->cpu) / 2);
+#endif
 		}
 	} else if (sg_cpu->iowait_boost) {
 		s64 delta_ns = time - sg_cpu->last_update;
@@ -454,13 +503,24 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 		 * idle now (and clear iowait_boost for it).
 		 */
 		delta_ns = time - j_sg_cpu->last_update;
+		#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+		if (j_sg_cpu->iowait_boost &&
+		    time - j_sg_cpu->alice_last_io > 4 * NSEC_PER_MSEC) {
+			j_sg_cpu->iowait_boost = 0;
+			j_sg_cpu->iowait_boost_pending = false;
+		}
+#endif
 		if (delta_ns > TICK_NSEC && idle_cpu(j)) {
 			j_sg_cpu->iowait_boost = 0;
 			j_sg_cpu->iowait_boost_pending = false;
 			continue;
 		}
 		if (j_sg_cpu->flags & SCHED_CPUFREQ_DL)
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+			return min(policy->max, exynos_alice_native_cap(policy->cpu));
+#else
 			return policy->max;
+#endif
 
 		j_util = j_sg_cpu->util;
 		j_max = j_sg_cpu->max;
@@ -476,6 +536,53 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 
 	return get_next_freq(sg_policy, util, max, work);
 }
+
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+/* Raw EMS utilization only. Neither schedtune, frequency-variant nor
+ * I/O boost can open the OC gate. Require 2 ms of real demand.
+ */
+static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
+{
+	struct cpufreq_policy *policy = sg_policy->policy;
+	unsigned int native = exynos_alice_native_cap(policy->cpu);
+	unsigned long peak = 0;
+	bool low_known = true;
+	int cpu;
+
+	if (!native || native >= policy->cpuinfo.max_freq)
+		return;
+
+	for_each_cpu_and(cpu, policy->related_cpus, cpu_online_mask) {
+		struct sugov_cpu *sc = &per_cpu(sugov_cpu, cpu);
+		unsigned long ratio;
+
+		if (!sc->alice_raw_max || time - sc->last_update > 20 * NSEC_PER_MSEC ||
+		    (idle_cpu(cpu) && time - sc->last_update > TICK_NSEC)) {
+			/* A missing sample from a busy CPU is not evidence
+			 * that this load episode has ended. Do not rearm OC.
+			 */
+			if (!idle_cpu(cpu))
+				low_known = false;
+			continue;
+		}
+		ratio = div64_u64((u64)sc->alice_raw_util * 100 *
+				policy->cpuinfo.max_freq,
+				(u64)sc->alice_raw_max * native);
+		peak = max(peak, ratio);
+	}
+	if (peak >= 80) {
+		if (!sg_policy->alice_high_tracking) {
+			sg_policy->alice_high_since = time;
+			sg_policy->alice_high_tracking = true;
+		}
+		exynos_alice_oc_update(policy->cpu,
+			time - sg_policy->alice_high_since >= 2 * NSEC_PER_MSEC, false);
+	} else {
+		sg_policy->alice_high_tracking = false;
+		exynos_alice_oc_update(policy->cpu, false, low_known && peak < 70);
+	}
+}
+#endif
 
 static void sugov_update_shared(struct update_util_data *hook, u64 time,
 				unsigned int flags)
@@ -495,10 +602,21 @@ static void sugov_update_shared(struct update_util_data *hook, u64 time,
 
 	sugov_set_iowait_boost(sg_cpu, time, flags);
 	sg_cpu->last_update = time;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	sg_cpu->alice_raw_max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
+	sg_cpu->alice_raw_util = min(ml_cpu_util(sg_cpu->cpu) +
+			sched_get_rt_rq_util(sg_cpu->cpu), sg_cpu->alice_raw_max);
+	alice_ego_update_oc(sg_policy, time);
+#endif
 
 	if (sugov_should_update_freq(sg_policy, time)) {
 		if (flags & SCHED_CPUFREQ_DL)
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+			next_f = min(sg_policy->policy->max,
+				exynos_alice_native_cap(sg_policy->policy->cpu));
+#else
 			next_f = sg_policy->policy->max;
+#endif
 		else
 			next_f = sugov_next_freq_shared(sg_cpu, time);
 
@@ -833,8 +951,9 @@ tunables_init:
 	tunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
 	tunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
-	/* S8+ R1 down pacing; native driver limits remain immediate. */
-	tunables->down_rate_limit_us = max(tunables->down_rate_limit_us, 8000U);
+	/* R5: faster default response without extending boost residency. */
+	tunables->up_rate_limit_us = min(tunables->up_rate_limit_us, 2000U);
+	tunables->down_rate_limit_us = max(tunables->down_rate_limit_us, 4000U);
 #endif
 
 	policy->governor_data = sg_policy;
@@ -909,6 +1028,9 @@ static int sugov_start(struct cpufreq_policy *policy)
 	sg_policy->work_in_progress = false;
 	sg_policy->need_freq_update = false;
 	sg_policy->cached_raw_freq = 0;
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	sg_policy->alice_high_tracking = false;
+#endif
 
 	for_each_cpu(cpu, policy->cpus) {
 		struct sugov_cpu *sg_cpu = &per_cpu(sugov_cpu, cpu);
@@ -941,6 +1063,9 @@ static void sugov_stop(struct cpufreq_policy *policy)
 	}
 
 	synchronize_sched();
+#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	exynos_alice_oc_update(policy->cpu, false, true);
+#endif
 
 	if (!policy->fast_switch_enabled) {
 		irq_work_sync(&sg_policy->irq_work);
