@@ -98,65 +98,7 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R2-IdleFix"          test -s build/out/beyond2lte/boot.img
-          test -s build/out/beyond2lte/dtbo.img
-          grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
-          grep -q '^CONFIG_LRU_GEN=y$' out/.config
-          grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
-          grep -q '^# CONFIG_LRU_GEN_STATS is not set$' out/.config
-          ! grep -q '^CONFIG_ALICE_ZRAM_PROFILE=y$' out/.config
-          grep -q '^CONFIG_CRYPTO_LZ4=y$' out/.config
-          grep -q '^CONFIG_CRYPTO_LZ4KD=y$' out/.config
-          grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE=y$' out/.config
-          grep -q '^CONFIG_CPU_FREQ_GOV_ENERGY_AWARE=y$' out/.config
-          ! grep -q '^CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_STEP=y$' out/.config
-          grep -q '^CONFIG_SCHED_EMS=y$' out/.config
-          nm out/vmlinux | grep ' ems_ego_pick_energy_aware$'
-          strings out/vmlinux | grep -q '^energy_aware$'
-          grep -q '^CONFIG_LZ4KD_COMPRESS=y$' out/.config
-          grep -q '^CONFIG_LZ4KD_DECOMPRESS=y$' out/.config
-          nm out/vmlinux | grep -q 'lz4kd_encode'
-          nm out/vmlinux | grep -q 'lz4kd_decode'
-          grep -q '^CONFIG_PSI=y$' out/.config
-          grep -q '^CONFIG_MEMCG=y$' out/.config
-          grep -q '^# CONFIG_ARM64_HW_AFDBM is not set$' out/.config
-          ! grep -q '^CONFIG_ARCH_HAS_NONLEAF_PMD_YOUNG=y$' out/.config
-          grep -q '^# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set$' out/.config
-          grep -q '^CONFIG_KSU=y$' out/.config
-          grep -q '^CONFIG_KSU_TAMPER_SYSCALL_TABLE=y$' out/.config
-          ! grep -q '^CONFIG_KSU_KPROBES_KSUD=y$' out/.config
-          ! grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' out/.config
-          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
-          grep -q '^CONFIG_KSU_SUSFS_TRY_UMOUNT=y$' out/.config
-          grep -q '^CONFIG_EROFS_FS=y$' out/.config
-          nm out/vmlinux | grep -E ' (lru_gen_|susfs_|try_umount)' > out/v9-linked-symbols.txt
-          test -s out/v9-linked-symbols.txt
-          grep -q ' lru_gen_init_lruvec$' out/v9-linked-symbols.txt
-          grep -q ' susfs_init$' out/v9-linked-symbols.txt
-          grep -Eq ' (try_umount|ksu_handle_umount)(\\.|$)' out/v9-linked-symbols.txt
-          sha256sum out/arch/arm64/boot/Image build/out/beyond2lte/boot.img build/out/beyond2lte/dtbo.img
-
-      - name: Collect V9 artifacts
-        if: ${{ always() && steps.kernel_build.outcome == 'success' }}
-        run: |
-          mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R2_IdleFix_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R2_IdleFix_REPO_BOOT_UNVERIFIED.img
-          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
-          cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
-          cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
-          cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
-          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
-          sha256sum alice-v9-energy-step-artifacts/* > alice-v9-energy-step-artifacts/SHA256SUMS
-
-      - name: Upload V9 artifacts
-        if: ${{ always() && steps.kernel_build.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ALice-S10Plus-EnergyAware-R2-IdleFix-UNTESTED
-          path: alice-v9-energy-step-artifacts/
-          if-no-files-found: error
- out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R2-IdleFix"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
           grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
@@ -205,6 +147,7 @@ jobs:
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
           cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
+          git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
           sha256sum alice-v9-energy-step-artifacts/* > alice-v9-energy-step-artifacts/SHA256SUMS
 
       - name: Upload V9 artifacts
