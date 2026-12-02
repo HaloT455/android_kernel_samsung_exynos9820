@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R14 CameraStability (experimental build)
+name: ALice S10+ Energy Aware R16 NativeA55OptIn (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r14-camera-stability-20261202
+      - alice-s10plus-r16-native-a55-optin-20261202
   workflow_dispatch:
 
 jobs:
@@ -83,6 +83,11 @@ jobs:
           ! grep -q 'ksu_handle_input_handle_event' drivers/input/input.c
           grep -Fq '(s64)sg_exynos->expired_time * USEC_PER_MSEC' kernel/sched/cpufreq_schedutil.c
           grep -Fq 'if (sleep_time.tv_sec < 0)' kernel/power/wakeup_reason.c
+          grep -Fq 'early_param("alice_a55_oc", alice_a55_oc_setup);' drivers/cpufreq/exynos-acme.c
+          grep -Fq 'cal_dfs_get_max_freq(domain->cal_id) >= 2106000' drivers/cpufreq/exynos-acme.c
+          grep -Fq 'alice_oc_target = 2106000;' drivers/cpufreq/exynos-acme.c
+          test "$(grep -c 'alice_oc_target = [1-9]' drivers/cpufreq/exynos-acme.c)" = 1
+          grep -Fq 'boot_qos = min(boot_qos, alice_a55_native_max);' drivers/cpufreq/exynos-acme.c
           git diff --check
 
       - name: Test EGO picker on host
@@ -103,7 +108,7 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R14-CameraStability"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R16-NativeA55OptIn"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
           test -s build/out/beyond2lte/dtb.img
@@ -156,20 +161,20 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R14_CameraStability_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R14_CameraStability_REPO_BOOT_UNVERIFIED.img
-          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R14_REPO_DTB.img
-          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R14_REPO_DTBO.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R16_NativeA55OptIn_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R16_NativeA55OptIn_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R16_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R16_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
           cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
           git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
-          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r14-sha256sums && mv /tmp/alice-r14-sha256sums SHA256SUMS)
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r16-sha256sums && mv /tmp/alice-r16-sha256sums SHA256SUMS)
 
       - name: Upload V9 artifacts
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R14-CameraStability-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R16-NativeA55OptIn-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
