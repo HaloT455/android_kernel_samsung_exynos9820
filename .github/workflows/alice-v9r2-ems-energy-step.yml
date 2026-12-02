@@ -22,7 +22,7 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             bc bison build-essential cpio curl flex libelf-dev libssl-dev \
-            python3 xz-utils clang lld llvm
+            python3 xz-utils clang lld llvm device-tree-compiler zip
 
       - name: Pin longuirom KernelSU ABI 32567 and merge SUSFS 2.2
         run: |
@@ -128,7 +128,16 @@ jobs:
           grep -Fq 'gpu_max_clock = <650000>;' arch/arm64/boot/dts/exynos/exynos9820-mali_common.dtsi
           grep -Fq 'gpu_max_clock_limit = <650000>;' arch/arm64/boot/dts/exynos/exynos9820-mali_common.dtsi
           grep -Fq 'headroom = 104 + div64_u64((u64)util * 8, max_util);' kernel/sched/ems/energy.c
-          ! grep -Eq 'alice_oc_target = (2400000|2912000)' drivers/cpufreq/exynos-acme.c
+          grep -Fq 'alice_oc_target = 2106000;' drivers/cpufreq/exynos-acme.c
+          grep -Fq 'alice_oc_target = 2400000;' drivers/cpufreq/exynos-acme.c
+          grep -Fq 'alice_oc_target = 2808000;' drivers/cpufreq/exynos-acme.c
+          ! grep -Eq 'alice_oc_target = (2112000|2860000|2912000)' drivers/cpufreq/exynos-acme.c
+          grep -Fq 'atomic_cmpxchg(&alice_oc_busy, 0, 1)' drivers/cpufreq/exynos-acme.c
+          test -s build/out/beyond2lte/dtb.img
+          dtb=out/arch/arm64/boot/dts/exynos/exynos9820.dtb
+          test "$(fdtget -t u "$dtb" /mali@18500000 gpu_max_clock)" = 650000
+          test "$(fdtget -t u "$dtb" /mali@18500000 gpu_max_clock_limit)" = 650000
+          test "$(fdtget -t u "$dtb" /mali@18500000 gpu_min_clock)" = 156000
           nm out/vmlinux | grep ' exynos_alice_oc_update$'
           nm out/vmlinux | grep ' exynos_alice_ego_cap$'
           nm out/vmlinux | grep ' alice_oc_workfn$'
@@ -162,12 +171,14 @@ jobs:
           mkdir -p alice-v9-energy-step-artifacts
           cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R13_AEE_GPU650_LZ4KD_Image
           cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R13_AEE_GPU650_REPO_BOOT_UNVERIFIED.img
-          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R13_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R13_REPO_DTBO.img
+          cp build/out/beyond2lte/*.zip alice-v9-energy-step-artifacts/
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
           cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
           git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
-          sha256sum alice-v9-energy-step-artifacts/* > alice-v9-energy-step-artifacts/SHA256SUMS
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r13-sha256sums && mv /tmp/alice-r13-sha256sums SHA256SUMS)
 
       - name: Upload V9 artifacts
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
