@@ -20,3 +20,7 @@ Governor also bounds the effective additional schedtune/PART boost over raw EMS 
 ## R5 IdleAutoOC — experimental
 
 Base: successful-build R2 IdleFix 2b3faa6; retain both idle fixes. Incorporate R4 OC driver and conservative rearm. Conditional CAL exact-rate targets 2106000 / 2400000 / 2912000 kHz, unchanged nominal 40 ms burst, 240 ms cooldown, 60 C gate, no voltage edits. Preserve R3 bounded boost (12.5% light, 6.25% high), half-native I/O cap and 4 ms expiry on evaluation. Default up pacing capped at 2 ms, down pacing floor reduced to 4 ms; vendor overrides and transition latency still apply. These are experimental tuning choices, not verified battery or performance improvements. No Wi-Fi/Bluetooth driver edits or new idle power model. Preserve original R2 IdleFix branch.
+
+## R6 RaceIdle — experimental
+
+For a genuine raw-load episode at >=80% of native capacity, request the current allowed ceiling during the initial 40 ms rather than rely solely on the active-energy picker; this works even without an extra CAL OPP. Existing thermal/QoS/driver caps and qualified AutoOC admission remain intact. When demand falls or the initial window ends, return to the R5 energy picker and its existing rate limits. No new polling timer, voltage edit, forced suspend, or permanent maximum-frequency policy. Sustained loads use the energy picker; no promise of energy savings without device measurements. This is a local race-to-idle heuristic, not a backport of the latest Linux governor.

@@ -534,6 +534,15 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 		sugov_iowait_boost(j_sg_cpu, &util, &max);
 	}
 
+	#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
+	/* Race to idle only during the first 40 ms of a real heavy-load
+	 * episode. The driver still enforces native/thermal/QoS caps.
+	 * Do not prolong the burst for a sustained workload.
+	 */
+	if (sg_policy->alice_high_tracking &&
+	    time - sg_policy->alice_high_since < 40 * NSEC_PER_MSEC)
+		return exynos_alice_ego_cap(policy);
+#endif
 	return get_next_freq(sg_policy, util, max, work);
 }
 
@@ -549,8 +558,11 @@ static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
 	bool low_known = true;
 	int cpu;
 
-	if (!native || native >= policy->cpuinfo.max_freq)
+	/* Track heavy-load episodes even if CAL has no extra OC OPP. */
+	if (!native) {
+		sg_policy->alice_high_tracking = false;
 		return;
+	}
 
 	for_each_cpu_and(cpu, policy->related_cpus, cpu_online_mask) {
 		struct sugov_cpu *sc = &per_cpu(sugov_cpu, cpu);

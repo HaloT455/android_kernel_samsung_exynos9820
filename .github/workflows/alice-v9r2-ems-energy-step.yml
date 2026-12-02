@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R5 Idle AutoOC (experimental build)
+name: ALice S10+ Energy Aware R6 RaceIdle (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r5-idle-autooc-20261202
+      - alice-s10plus-r6-race-to-idle-20261202
   workflow_dispatch:
 
 jobs:
@@ -100,7 +100,7 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R5-IdleAutoOC"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R6-RaceIdle"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
           grep -q '^CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC=y$' out/.config
@@ -146,8 +146,8 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R5_IdleAutoOC_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R5_IdleAutoOC_REPO_BOOT_UNVERIFIED.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R6_RaceIdle_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R6_RaceIdle_REPO_BOOT_UNVERIFIED.img
           cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
@@ -159,6 +159,6 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R5-IdleAutoOC-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R6-RaceIdle-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
