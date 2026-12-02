@@ -24,6 +24,7 @@
 #include <linux/thermal.h>
 #include <linux/jiffies.h>
 #include <linux/workqueue.h>
+#include <linux/atomic.h>
 
 #include <soc/samsung/cal-if.h>
 #include <soc/samsung/ect_parser.h>
@@ -64,6 +65,9 @@ static struct exynos_cpufreq_domain *find_domain(unsigned int cpu)
 #define ALICE_OC_COOLDOWN_MS 500
 #define ALICE_OC_FRESH_MS 20
 #define ALICE_OC_TEMP_MC 60000
+
+/* Admit only one additional (above native) cluster burst at a time. */
+static atomic_t alice_oc_busy = ATOMIC_INIT(0);
 
 /* Never read thermal sensors from scheduler callbacks or under ACME lock.
  * The DT node names on exynos9820 are BIG, MID, LITTLE and G3D.
@@ -135,6 +139,7 @@ static void alice_oc_workfn(struct work_struct *work)
 		 * scheduler callback. This work runs outside policy/ACME locks.
 		 */
 		pm_qos_update_request(&domain->alice_oc_qos, domain->alice_stock_max);
+		atomic_set(&alice_oc_busy, 0);
 		spin_lock_irqsave(&domain->alice_oc_lock, flags);
 		domain->alice_oc_pending = false;
 		spin_unlock_irqrestore(&domain->alice_oc_lock, flags);
@@ -148,7 +153,8 @@ static void alice_oc_workfn(struct work_struct *work)
 	    !domain->alice_oc_demand || domain->alice_oc_suspended ||
 	    !READ_ONCE(domain->enabled) ||
 	    time_after(jiffies, domain->alice_oc_last_high +
-				 msecs_to_jiffies(ALICE_OC_FRESH_MS))) {
+				 msecs_to_jiffies(ALICE_OC_FRESH_MS)) ||
+	    atomic_cmpxchg(&alice_oc_busy, 0, 1) != 0) {
 		domain->alice_oc_pending = false;
 		domain->alice_oc_cooldown = jiffies +
 				msecs_to_jiffies(ALICE_OC_COOLDOWN_MS);
@@ -1579,16 +1585,27 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 	 * Exynos CAL.  Do not read, write, offset or replace the ASV voltage
 	 * table here; the unmodified firmware/stock driver remains its owner.
 	 */
-	/* After the R8 hardlockup, admit an extra OPP only for A55.
-	 * A75 and M4 retain the original CAL/DT/vendor-boost limits.
+	/* R13: use known DT-compatible CAL candidates, not fabricated PLL
+	 * rates. 2106 <= requested 2112 MHz; 2808 <= requested 2860 MHz.
+	 * A75 2400 MHz already exists in the native DT. Each extra OPP
+	 * still requires an exact CAL entry and a nonzero ASV voltage.
 	 */
-	if (IS_ENABLED(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) &&
-	    cpumask_weight(&domain->cpus) == 4 &&
-	    cpumask_test_cpu(0, &domain->cpus) &&
-	    cpumask_test_cpu(1, &domain->cpus) &&
-	    cpumask_test_cpu(2, &domain->cpus) &&
-	    cpumask_test_cpu(3, &domain->cpus))
-		alice_oc_target = 2106000;
+	if (IS_ENABLED(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC)) {
+		if (cpumask_weight(&domain->cpus) == 4 &&
+		    cpumask_test_cpu(0, &domain->cpus) &&
+		    cpumask_test_cpu(1, &domain->cpus) &&
+		    cpumask_test_cpu(2, &domain->cpus) &&
+		    cpumask_test_cpu(3, &domain->cpus))
+			alice_oc_target = 2106000;
+		else if (cpumask_weight(&domain->cpus) == 2 &&
+			 cpumask_test_cpu(4, &domain->cpus) &&
+			 cpumask_test_cpu(5, &domain->cpus))
+			alice_oc_target = 2400000;
+		else if (cpumask_weight(&domain->cpus) == 2 &&
+			 cpumask_test_cpu(6, &domain->cpus) &&
+			 cpumask_test_cpu(7, &domain->cpus))
+			alice_oc_target = 2808000;
+	}
 
 	if (alice_oc_target > stock_max_freq) {
 		rate_table = kcalloc(domain->table_size, sizeof(*rate_table),
@@ -1603,7 +1620,7 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 					continue;
 
 				domain->max_freq = alice_oc_target;
-				pr_info("ALice V4 OC: CPUs %*pbl enabled %u kHz; voltage table untouched\n",
+				pr_info("ALice R13 OC: CPUs %*pbl enabled %u kHz; voltage table untouched\n",
 					cpumask_pr_args(&domain->cpus),
 					alice_oc_target);
 				break;
@@ -1611,7 +1628,7 @@ static __init int init_domain(struct exynos_cpufreq_domain *domain,
 		}
 
 		if (domain->max_freq != alice_oc_target)
-			pr_warn("ALice V4 OC: CPUs %*pbl lack exact %u kHz CAL rate; retaining %u kHz\n",
+			pr_warn("ALice R13 OC: CPUs %*pbl lack exact %u kHz CAL rate; retaining %u kHz\n",
 				cpumask_pr_args(&domain->cpus),
 				alice_oc_target, stock_max_freq);
 
