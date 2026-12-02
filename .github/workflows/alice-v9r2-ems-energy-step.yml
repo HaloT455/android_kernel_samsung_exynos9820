@@ -1,9 +1,9 @@
-name: ALice S10+ Energy Aware R9 NativeDiag (experimental build)
+name: ALice S10+ Energy Aware R14 CameraStability (experimental build)
 
 on:
   push:
     branches:
-      - alice-s10plus-r9-native-diagnostic-20261202
+      - alice-s10plus-r14-camera-stability-20261202
   workflow_dispatch:
 
 jobs:
@@ -22,7 +22,7 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
             bc bison build-essential cpio curl flex libelf-dev libssl-dev \
-            python3 xz-utils clang lld llvm
+            python3 xz-utils clang lld llvm device-tree-compiler zip
 
       - name: Pin longuirom KernelSU ABI 32567 and merge SUSFS 2.2
         run: |
@@ -103,9 +103,14 @@ jobs:
           set -euxo pipefail
           test -s out/arch/arm64/boot/Image
           test -s out/vmlinux
-          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R9-NativeDiag"$' out/.config
+          grep -q '^CONFIG_LOCALVERSION="-ALice-S10P-EA-R14-CameraStability"$' out/.config
           test -s build/out/beyond2lte/boot.img
           test -s build/out/beyond2lte/dtbo.img
+          test -s build/out/beyond2lte/dtb.img
+          dtb=out/arch/arm64/boot/dts/exynos/exynos9820.dtb
+          test "$(fdtget -t u "$dtb" /mali@18500000 gpu_max_clock)" = 650000
+          test "$(fdtget -t u "$dtb" /mali@18500000 gpu_max_clock_limit)" = 650000
+          test "$(fdtget -t u "$dtb" /mali@18500000 gpu_min_clock)" = 156000
           grep -q '^# CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC is not set$' out/.config
           grep -q '^CONFIG_LRU_GEN=y$' out/.config
           grep -q '^CONFIG_LRU_GEN_ENABLED=y$' out/.config
@@ -151,19 +156,20 @@ jobs:
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         run: |
           mkdir -p alice-v9-energy-step-artifacts
-          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R9_NativeDiag_LZ4KD_Image
-          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R9_NativeDiag_REPO_BOOT_UNVERIFIED.img
-          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_V9_REPO_DTBO.img
+          cp out/arch/arm64/boot/Image alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R14_CameraStability_LZ4KD_Image
+          cp build/out/beyond2lte/boot.img alice-v9-energy-step-artifacts/ALice_S10Plus_EnergyAware_R14_CameraStability_REPO_BOOT_UNVERIFIED.img
+          cp build/out/beyond2lte/dtb.img alice-v9-energy-step-artifacts/ALice_S10Plus_R14_REPO_DTB.img
+          cp build/out/beyond2lte/dtbo.img alice-v9-energy-step-artifacts/ALice_S10Plus_R14_REPO_DTBO.img
           cp out/.config alice-v9-energy-step-artifacts/ALice_S10Plus_V9.config
           cp out/v9-linked-symbols.txt alice-v9-energy-step-artifacts/ALice_S10Plus_V9_LINKED_SYMBOLS.txt
           cp ALICE_S10PLUS_ENERGY_STEP_WIP.md alice-v9-energy-step-artifacts/
           git rev-parse HEAD > alice-v9-energy-step-artifacts/SOURCE_COMMIT.txt
-          sha256sum alice-v9-energy-step-artifacts/* > alice-v9-energy-step-artifacts/SHA256SUMS
+          (cd alice-v9-energy-step-artifacts && sha256sum * > /tmp/alice-r14-sha256sums && mv /tmp/alice-r14-sha256sums SHA256SUMS)
 
       - name: Upload V9 artifacts
         if: ${{ success() && steps.kernel_build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-S10Plus-EnergyAware-R9-NativeDiag-UNTESTED
+          name: ALice-S10Plus-EnergyAware-R14-CameraStability-UNTESTED
           path: alice-v9-energy-step-artifacts/
           if-no-files-found: error
