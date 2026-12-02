@@ -43,6 +43,10 @@ struct sugov_tunables {
 	struct gov_attr_set attr_set;
 	unsigned int up_rate_limit_us;
 	unsigned int down_rate_limit_us;
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	/* Packed Q10 min/max: single atomic read of a coherent pair. */
+	unsigned int alice_util_bounds;
+#endif
 };
 
 struct sugov_policy {
@@ -349,10 +353,20 @@ static unsigned int get_next_freq(struct sugov_policy *sg_policy,
 #ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
 	unsigned int step_freq;
 	unsigned int ceiling = policy->max;
+	unsigned int bounds = READ_ONCE(sg_policy->tunables->alice_util_bounds);
+	unsigned long lower, upper;
 #if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
 	ceiling = exynos_alice_ego_cap(policy);
 	freq = min(freq, ceiling);
 #endif
+	/* Governor-only utilization limits, not the upstream task/cgroup ABI.
+	 * Never raise demand on an idle policy. Native QoS still applies.
+	 */
+	if (util && max) {
+		lower = div64_u64((u64)max * (bounds & 0xffff), 1024);
+		upper = div64_u64((u64)max * (bounds >> 16), 1024);
+		util = clamp_t(unsigned long, util, lower, upper);
+	}
 	/* Native Exynos9820 EMS OPP power/capacity selection. */
 	step_freq = ems_ego_pick_energy_aware(policy->cpu, util, max, work,
 					min(policy->min, ceiling), ceiling);
@@ -559,7 +573,8 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 			j_sg_cpu->iowait_boost_pending = false;
 		}
 #endif
-		if (delta_ns > TICK_NSEC && idle_cpu(j)) {
+		if (idle_cpu(j) && (delta_ns > TICK_NSEC ||
+				IS_ENABLED(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE))) {
 			j_sg_cpu->iowait_boost = 0;
 			j_sg_cpu->iowait_boost_pending = false;
 			continue;
@@ -585,7 +600,8 @@ static unsigned int sugov_next_freq_shared(struct sugov_cpu *sg_cpu, u64 time)
 
 	#if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
 	/* Adaptive race window; the driver still enforces all limits. */
-	if (alice_race_active(&sg_policy->alice_race, time))
+	if ((READ_ONCE(sg_policy->tunables->alice_util_bounds) >> 16) == 1024 &&
+	    alice_race_active(&sg_policy->alice_race, time))
 		return exynos_alice_ego_cap(policy);
 #endif
 	return get_next_freq(sg_policy, util, max, work);
@@ -609,12 +625,22 @@ static void alice_ego_update_oc(struct sugov_policy *sg_policy, u64 time)
 		return;
 	}
 
+	if ((READ_ONCE(sg_policy->tunables->alice_util_bounds) >> 16) < 1024) {
+		sg_policy->alice_race.until = 0;
+		exynos_alice_oc_update(policy->cpu, false, false);
+		return;
+	}
+
 	for_each_cpu_and(cpu, policy->related_cpus, cpu_online_mask) {
 		struct sugov_cpu *sc = &per_cpu(sugov_cpu, cpu);
 		unsigned long ratio;
 
-		if (!sc->alice_raw_max || time - sc->last_update > 20 * NSEC_PER_MSEC ||
-		    (idle_cpu(cpu) && time - sc->last_update > TICK_NSEC)) {
+		/* An idle CPU has no runnable work, even if its last PELT
+		 * sample has not decayed yet. Preserve native idle entry.
+		 */
+		if (idle_cpu(cpu))
+			continue;
+		if (!sc->alice_raw_max || time - sc->last_update > 20 * NSEC_PER_MSEC) {
 			/* A missing sample from a busy CPU is not evidence
 			 * that this load episode has ended. Do not rearm OC.
 			 */
@@ -655,7 +681,7 @@ static void sugov_update_shared(struct update_util_data *hook, u64 time,
 	sg_cpu->last_update = time;
 #if defined(CONFIG_ALICE_EXYNOS9820_FREQ_ONLY_OC) && defined(CONFIG_CPU_FREQ_GOV_ENERGY_AWARE)
 	sg_cpu->alice_raw_max = arch_scale_cpu_capacity(NULL, sg_cpu->cpu);
-	sg_cpu->alice_raw_util = min(ml_cpu_util(sg_cpu->cpu) +
+	sg_cpu->alice_raw_util = min(ml_cpu_util_measured(sg_cpu->cpu) +
 			sched_get_rt_rq_util(sg_cpu->cpu), sg_cpu->alice_raw_max);
 	alice_ego_update_oc(sg_policy, time);
 #endif
@@ -835,12 +861,39 @@ static ssize_t down_rate_limit_us_store(struct gov_attr_set *attr_set,
 	return count;
 }
 
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+static ssize_t alice_util_bounds_show(struct gov_attr_set *attr_set, char *buf)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	unsigned int bounds = READ_ONCE(tunables->alice_util_bounds);
+
+	return sprintf(buf, "%u %u\n", bounds & 0xffff, bounds >> 16);
+}
+
+static ssize_t alice_util_bounds_store(struct gov_attr_set *attr_set,
+				      const char *buf, size_t count)
+{
+	struct sugov_tunables *tunables = to_sugov_tunables(attr_set);
+	unsigned int lo, hi;
+
+	if (sscanf(buf, "%u %u", &lo, &hi) != 2 ||
+	    lo > hi || hi > 1024)
+		return -EINVAL;
+	WRITE_ONCE(tunables->alice_util_bounds, lo | (hi << 16));
+	return count;
+}
+static struct governor_attr alice_util_bounds = __ATTR_RW(alice_util_bounds);
+#endif
+
 static struct governor_attr up_rate_limit_us = __ATTR_RW(up_rate_limit_us);
 static struct governor_attr down_rate_limit_us = __ATTR_RW(down_rate_limit_us);
 
 static struct attribute *sugov_attributes[] = {
 	&up_rate_limit_us.attr,
 	&down_rate_limit_us.attr,
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	&alice_util_bounds.attr,
+#endif
 	NULL
 };
 
@@ -938,6 +991,9 @@ static struct sugov_tunables *sugov_tunables_alloc(struct sugov_policy *sg_polic
 
 	tunables = kzalloc(sizeof(*tunables), GFP_KERNEL);
 	if (tunables) {
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+		tunables->alice_util_bounds = 1024U << 16;
+#endif
 		gov_attr_set_init(&tunables->attr_set, &sg_policy->tunables_hook);
 		if (!have_governor_per_policy())
 			global_tunables = tunables;

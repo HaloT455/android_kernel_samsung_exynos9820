@@ -39,6 +39,7 @@ extern unsigned long ml_cpu_util_wake(int cpu, struct task_struct *p);
 extern unsigned long ml_task_attached_cpu_util(int cpu, struct task_struct *p);
 extern unsigned long ml_boosted_cpu_util(int cpu);
 extern unsigned long ml_cpu_util(int cpu);
+extern unsigned long ml_cpu_util_measured(int cpu);
 extern unsigned long ml_cpu_util_ratio(int cpu, int sse);
 extern unsigned long ml_task_util_est(struct task_struct *p);
 extern unsigned long __ml_cpu_util_est(int cpu, int sse);

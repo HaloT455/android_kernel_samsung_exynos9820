@@ -173,6 +173,14 @@ unsigned long ml_cpu_util(int cpu)
 	return _ml_cpu_util(cpu, USS);
 }
 
+/* Measured PELT without UTIL_EST: prediction must not admit OC. */
+unsigned long ml_cpu_util_measured(int cpu)
+{
+	return min_t(unsigned long, capacity_orig_of(cpu),
+		__normalize_util(cpu, __ml_cpu_util(cpu, USS),
+				 __ml_cpu_util(cpu, SSE), USS));
+}
+
 /*
  * ml_cpu_util_ratio - cpu usuage ratio
  *
@@ -683,6 +691,17 @@ dequeue_multi_load(struct cfs_rq *cfs_rq, struct task_struct *p, bool task_sleep
 	 * already ~1% close to its last activation value.
 	 */
 	ue.enqueued = (ml_task_util(p) | UTIL_AVG_UNCHANGED);
+#ifdef CONFIG_CPU_FREQ_GOV_ENERGY_AWARE
+	/* Fast-up learning from a completed activation; retain slow EWMA
+	 * decay and the vendor's task-group enable and update checks.
+	 */
+	if ((ue.enqueued & ~UTIL_AVG_UNCHANGED) > ue.ewma) {
+		ue.ewma = ue.enqueued & ~UTIL_AVG_UNCHANGED;
+		WRITE_ONCE(p->se.avg.ml.util_est, ue);
+		trace_ems_util_est_task(p, &p->se.avg);
+		return;
+	}
+#endif
 	last_ewma_diff = ue.enqueued - ue.ewma;
 	if (within_margin(last_ewma_diff, capacity_orig_of(task_cpu(p)) / 100))
 		return;
