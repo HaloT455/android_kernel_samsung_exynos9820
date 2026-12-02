@@ -50,20 +50,36 @@ CORES=`cat /proc/cpuinfo | grep -c processor`
 CLANG_DIR=$PWD/toolchain/clang-r547379
 PATH=$CLANG_DIR/bin:$PATH
 
-# Check if toolchain exists
-if [ ! -f "$CLANG_DIR/bin/clang-20" ]; then
-    echo "-----------------------------------------------"
-    echo "Toolchain not found! Downloading..."
-    echo "-----------------------------------------------"
-    rm -rf $CLANG_DIR
-    mkdir -p $CLANG_DIR
-    pushd $CLANG_DIR > /dev/null
-    curl -LJOk https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz
-    tar xf main-clang-r547379.tar.gz
-    rm main-clang-r547379.tar.gz
-    echo "Cleaning up..."
-    popd > /dev/null
+# Check the actual compiler, not just a possibly partial extraction.
+if [ ! -x "$CLANG_DIR/bin/clang.real" ] ||
+   ! "$CLANG_DIR/bin/clang" --version >/dev/null 2>&1; then
+    echo "Toolchain missing or incomplete; downloading..."
+    mkdir -p "$(dirname "$CLANG_DIR")" || abort
+    TC_TMP=$(mktemp -d "$(dirname "$CLANG_DIR")/.clang-r547379.XXXXXX") || abort
+    TC_URL=https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r547379.tar.gz
+    TC_OK=0
+    for TC_TRY in 1 2 3; do
+        rm -rf "$TC_TMP/extract" "$TC_TMP/clang.tar.gz"
+        mkdir -p "$TC_TMP/extract" || abort
+        if curl --fail --location --retry 3 --retry-delay 3 --connect-timeout 30 \
+            --output "$TC_TMP/clang.tar.gz" "$TC_URL" &&
+            tar -xzf "$TC_TMP/clang.tar.gz" -C "$TC_TMP/extract" &&
+            [ -x "$TC_TMP/extract/bin/clang.real" ] &&
+            "$TC_TMP/extract/bin/clang" --version; then
+            TC_OK=1
+            break
+        fi
+        echo "Incomplete toolchain (attempt $TC_TRY); retrying"
+    done
+    if [ "$TC_OK" != 1 ]; then
+        rm -rf "$TC_TMP"
+        abort
+    fi
+    rm -rf "$CLANG_DIR" || abort
+    mv "$TC_TMP/extract" "$CLANG_DIR" || abort
+    rm -rf "$TC_TMP"
 fi
+"$CLANG_DIR/bin/clang" --version || abort
 
 MAKE_ARGS="
 LLVM=1 \
