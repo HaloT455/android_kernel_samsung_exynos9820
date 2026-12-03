@@ -51,7 +51,88 @@ jobs:
           insert('crypto/Makefile', 'obj-$(CONFIG_CRYPTO_LZ4HC)', 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o\n')
           insert('drivers/block/zram/zcomp.c', '#if IS_ENABLED(CONFIG_CRYPTO_LZ4HC)\n', '#if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)\n\t"lz4kd",\n#endif\n')
           PY
+          python3 - <<'PY'
+          from pathlib import Path
+          for p in Path('lib/lz4kd').glob('*'):
+              if p.is_file():
+                  p.write_text(p.read_text().rstrip() + '\n')
+          PY
           git add lib/lz4kd crypto/lz4kd.c include/linux/lz4kd.h lib/Kconfig lib/Makefile crypto/Kconfig crypto/Makefile drivers/block/zram/zcomp.c
+          git diff --cached --check
+          git diff --cached --binary > ../lz4kd-source.patch
+      - name: Add native EMS energy selection (experimental, no OC)
+        working-directory: grass
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('kernel/sched/ems/energy.c')
+          s = p.read_text()
+          anchor = 'inline unsigned int get_cpu_mips(unsigned int cpu)'
+          assert s.count(anchor) == 1
+          helper = r'''
+          /*
+           * Select the lowest modeled energy per unit work among valid native
+           * states that can satisfy the existing schedutil frequency floor.
+           * Zero indicates that the caller must retain its original selection.
+           * No change to CAL, ASV, policy bounds, or runtime QoS.
+           */
+          unsigned int alice_a51_energy_pick(unsigned int cpu,
+                    unsigned int floor, unsigned int ceiling)
+          {
+              struct energy_table *table = &per_cpu(energy_table, cpu);
+              struct energy_state *states = READ_ONCE(table->states);
+              unsigned int n = READ_ONCE(table->nr_states), i, best = 0;
+              unsigned long cap, power, freq, best_cap = 0, best_power = 0;
+
+              if (!states || !n || floor > ceiling)
+                  return 0;
+
+              for (i = 0; i < n; i++) {
+                  freq = READ_ONCE(states[i].frequency);
+                  cap = READ_ONCE(states[i].cap);
+                  power = READ_ONCE(states[i].power);
+                  if (!freq || !cap || !power)
+                      return 0;
+                  if (freq < floor || freq > ceiling)
+                      continue;
+                  /* Compare power/capacity without division or rounding. */
+                  if (!best ||
+                      (u64)power * best_cap < (u64)best_power * cap ||
+                      ((u64)power * best_cap == (u64)best_power * cap &&
+                       freq < best)) {
+                      best = freq;
+                      best_cap = cap;
+                      best_power = power;
+                  }
+              }
+              return best;
+          }
+
+          '''
+          p.write_text(s.replace(anchor, helper + anchor, 1))
+          p = Path('kernel/sched/cpufreq_schedutil.c')
+          s = p.read_text()
+          anchor = 'unsigned long boosted_cpu_util(int cpu);'
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, anchor + '\n\n#if defined(CONFIG_SCHED_EMS) && defined(CONFIG_SIMPLIFIED_ENERGY_MODEL)\nextern unsigned int alice_a51_energy_pick(unsigned int cpu, unsigned int floor, unsigned int ceiling);\n#endif', 1)
+          anchor = '\tfreq = freqvar_tipping_point(policy->cpu, freq) * util / max;'
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, anchor + r'''
+          #if defined(CONFIG_SCHED_EMS) && defined(CONFIG_SIMPLIFIED_ENERGY_MODEL)
+              /* Preserve existing responsiveness/boost floor and thermal cap. */
+              if (arch_scale_freq_invariant() && util && max && util < max) {
+                  unsigned int floor = clamp(freq, policy->min, policy->max);
+                  unsigned int picked = alice_a51_energy_pick(policy->cpu,
+                                      floor, policy->max);
+                  if (picked)
+                      freq = picked;
+              }
+          #endif
+          ''', 1)
+          p.write_text(s)
+          PY
+          git add kernel/sched/ems/energy.c kernel/sched/cpufreq_schedutil.c
           git diff --cached --check
           git diff --cached --binary > ../lz4kd-source.patch
       - name: Configure candidate A51 with its native upstream defaults
@@ -59,12 +140,15 @@ jobs:
         run: |
           set -euo pipefail
           make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- vendor/a51_defconfig vendor/grass.config vendor/a51.config
-          scripts/config --file out/.config --enable CRYPTO_LZ4KD
+          scripts/config --file out/.config --enable CRYPTO_LZ4KD --enable WQ_POWER_EFFICIENT_DEFAULT
           make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig
           grep -qx CONFIG_CRYPTO_LZ4KD=y out/.config
           grep -qx CONFIG_LZ4KD_COMPRESS=y out/.config
           grep -qx CONFIG_LZ4KD_DECOMPRESS=y out/.config
           grep -qx CONFIG_ZRAM=y out/.config
+          grep -qx CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y out/.config
+          grep -qx CONFIG_SCHED_EMS=y out/.config
+          grep -qx CONFIG_SIMPLIFIED_ENERGY_MODEL=y out/.config
           grep '^CONFIG_ZRAM_DEF_COMP=' out/.config
       - name: Compile candidate kernel and verify linked codec
         working-directory: grass
@@ -75,11 +159,12 @@ jobs:
           llvm-nm out/vmlinux > ../linked-symbols.txt
           grep -E ' [Tt] lz4kd_encode$' ../linked-symbols.txt
           grep -E ' [Tt] lz4kd_decode$' ../linked-symbols.txt
+          grep -E ' [Tt] alice_a51_energy_pick$' ../linked-symbols.txt
       - name: Collect source and experimental raw Image (not boot.img)
         if: always()
         run: |
           mkdir -p result
-          printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "No KSU replacement, no security check changes, no original ramdisk, no boot packaging." "LZ4KD is optional; default compressor unchanged. Do NOT flash this artifact." > result/README.txt
+          printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "No KSU replacement, no security check changes, no original ramdisk, no boot packaging." "LZ4KD is optional; default compressor unchanged. Native EMS energy picker and power-efficient workqueues experimental; no OC. Do NOT flash this artifact." > result/README.txt
           for f in lz4kd-source.patch build.log linked-symbols.txt; do
             if [ -f "$f" ]; then cp "$f" result/; fi
           done
