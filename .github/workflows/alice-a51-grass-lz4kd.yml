@@ -198,6 +198,8 @@ jobs:
         if: always()
         run: |
           mkdir -p result
+          printf '%s\n' "Workflow commit: $GITHUB_SHA" "Workflow run: $GITHUB_RUN_ID" "Grass source: $GRASS_SHA" "Codec donor: $DONOR_SHA" > result/BUILD_PROVENANCE.txt
+          if [ -s grass/out/Module.symvers ]; then cp grass/out/Module.symvers result/; fi
           printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "No KSU replacement, no security check changes, no original ramdisk, no boot packaging." "LZ4KD is optional; default compressor unchanged. Native EMS energy_aware default governor uses shared schedutil hooks, native fallback and power-efficient workqueues; no OC. Do NOT flash this artifact." > result/README.txt
           for f in lz4kd-source.patch build.log linked-symbols.txt; do
             if [ -f "$f" ]; then cp "$f" result/; fi
