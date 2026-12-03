@@ -1,8 +1,8 @@
-name: ALice A51 Grass 4.14.187 Energy Aware LZ4KD (NOT FLASHABLE)
+name: ALice A51 Grass Energy Aware LZ4KD KernelSU 32567 compatibility test
 on:
   push:
     branches:
-      - alice-a51-grass-lz4kd-build-test
+      - alice-a51-grass-ea-lz4kd-ksu32567-test
     paths:
       - .github/workflows/alice-a51-grass-lz4kd.yml
   workflow_dispatch:
@@ -14,6 +14,7 @@ jobs:
     env:
       GRASS_SHA: ff5c6a47fd9072958382732b3129810d9e510c27
       DONOR_SHA: 28bfac977c65e6a9c43a15f0e801ad09a8a89003
+      KSU_SHA: 7bd071c11f5a4d22729d73179d149493a6362a26
     steps:
       - name: Checkout pinned public A51 candidate (not original backup commit)
         run: |
@@ -22,7 +23,51 @@ jobs:
           git -C grass fetch --depth=1 origin "$GRASS_SHA"
           git -C grass checkout --detach FETCH_HEAD
           test "$(git -C grass rev-parse HEAD)" = "$GRASS_SHA"
-          git -C grass submodule update --init --depth=1 KernelSU
+          git init grass/ALice-KernelSU
+          git -C grass/ALice-KernelSU remote add origin https://github.com/longuirom/KernelSU.git
+          git -C grass/ALice-KernelSU fetch --depth=1 origin "$KSU_SHA"
+          git -C grass/ALice-KernelSU checkout --detach FETCH_HEAD
+          test "$(git -C grass/ALice-KernelSU rev-parse HEAD)" = "$KSU_SHA"
+          grep -Fq 'KSU_VERSION=32567' grass/ALice-KernelSU/kernel/Makefile
+      - name: Integrate upstream KernelSU source (no SUSFS overlay)
+        working-directory: grass
+        run: |
+          set -euo pipefail
+          test -L drivers/android/kernelsu
+          rm drivers/android/kernelsu
+          ln -s ../../ALice-KernelSU/kernel drivers/android/kernelsu
+          test -f drivers/android/kernelsu/Kconfig
+          python3 - <<'PY'
+          from pathlib import Path
+          # Legacy Grass manual callbacks belong to its older KSU ABI.
+          # The new upstream driver supplies its own hook implementation.
+          pairs = {
+              'fs/exec.c': ['#include <ksu_hook.h>', '\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);'],
+              'fs/open.c': ['#include <ksu_hook.h>', '\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);'],
+              'fs/read_write.c': ['#include <ksu_hook.h>', '\tksu_handle_vfs_read(&file, &buf, &count, &pos);'],
+              'fs/stat.c': ['#include <ksu_hook.h>', '\tksu_handle_stat(&dfd, &filename, &flags);'],
+              'drivers/input/input.c': ['extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code, int *value);', '\tksu_handle_input_handle_event(&type, &code, &value);'],
+          }
+          for path, lines in pairs.items():
+              p = Path(path)
+              s = p.read_text()
+              for line in lines:
+                  block = '#ifdef CONFIG_KSU\n' + line + '\n#endif\n'
+                  if s.count(block) != 1:
+                      raise SystemExit('Unexpected legacy hook: ' + path)
+                  s = s.replace(block, '', 1)
+              p.write_text(s)
+          # Do not register optional SELinux concealment feature in this profile.
+          p = Path('ALice-KernelSU/kernel/ksu.c')
+          s = p.read_text()
+          line = '\tksu_selinux_hide_init(); // so the feature is registered\n'
+          assert s.count(line) == 1
+          p.write_text(s.replace(line, '', 1))
+          PY
+          git add drivers/android/kernelsu fs/exec.c fs/open.c fs/read_write.c fs/stat.c drivers/input/input.c
+          git diff --cached --check
+          git -C ALice-KernelSU diff --check
+          git -C ALice-KernelSU diff > ../ksu-profile.patch
       - name: Install build tools
         run: |
           sudo apt-get update
@@ -169,7 +214,7 @@ jobs:
         run: |
           set -euo pipefail
           make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- vendor/a51_defconfig vendor/grass.config vendor/a51.config
-          scripts/config --file out/.config --enable CRYPTO_LZ4KD --enable WQ_POWER_EFFICIENT_DEFAULT --disable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL --enable CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE
+          scripts/config --file out/.config --enable CRYPTO_LZ4KD --enable WQ_POWER_EFFICIENT_DEFAULT --disable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL --enable CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE --enable KSU --enable KPROBES --enable KRETPROBES --enable KALLSYMS --enable KALLSYMS_ALL --enable KSU_LSM_SECURITY_HOOKS --enable KSU_TAMPER_SYSCALL_TABLE --disable KSU_KPROBES_KSUD --disable KSU_HACK_ARM64_BRANCH_LINK --disable KSU_FEATURE_ADBROOT
           make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig
           grep -qx CONFIG_CRYPTO_LZ4KD=y out/.config
           grep -qx CONFIG_LZ4KD_COMPRESS=y out/.config
@@ -181,6 +226,10 @@ jobs:
           grep -qx CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE=y out/.config
           grep -qx '# CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL is not set' out/.config
           grep -qx CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y out/.config
+          grep -qx CONFIG_KSU=y out/.config
+          grep -qx CONFIG_KSU_LSM_SECURITY_HOOKS=y out/.config
+          grep -qx CONFIG_KSU_TAMPER_SYSCALL_TABLE=y out/.config
+          ! grep -qx CONFIG_KSU_SUSFS=y out/.config
           grep '^CONFIG_ZRAM_DEF_COMP=' out/.config
       - name: Compile candidate kernel and verify linked codec
         working-directory: grass
@@ -194,14 +243,16 @@ jobs:
           grep -E ' [Tt] alice_a51_energy_pick$' ../linked-symbols.txt
           strings out/vmlinux > ../kernel-strings.txt
           grep -Fx energy_aware ../kernel-strings.txt
+          grep -E ' [Tt] kernelsu_init($|\.)' ../linked-symbols.txt
+          grep -Fq '32567' ../kernel-strings.txt
       - name: Collect source and experimental raw Image (not boot.img)
         if: always()
         run: |
           mkdir -p result
           printf '%s\n' "Workflow commit: $GITHUB_SHA" "Workflow run: $GITHUB_RUN_ID" "Grass source: $GRASS_SHA" "Codec donor: $DONOR_SHA" > result/BUILD_PROVENANCE.txt
           if [ -s grass/out/Module.symvers ]; then cp grass/out/Module.symvers result/; fi
-          printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "No KSU replacement, no security check changes, no original ramdisk, no boot packaging." "LZ4KD is optional; default compressor unchanged. Native EMS energy_aware default governor uses shared schedutil hooks, native fallback and power-efficient workqueues; no OC. Do NOT flash this artifact." > result/README.txt
-          for f in lz4kd-source.patch build.log linked-symbols.txt; do
+          printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "Upstream KernelSU 32567 compatibility trial, no SUSFS overlay or SELinux concealment registration; no original ramdisk or boot packaging." "LZ4KD is optional; default compressor unchanged. Native EMS energy_aware default governor uses shared schedutil hooks, native fallback and power-efficient workqueues; no OC. Do NOT flash this artifact." > result/README.txt
+          for f in lz4kd-source.patch ksu-profile.patch build.log linked-symbols.txt; do
             if [ -f "$f" ]; then cp "$f" result/; fi
           done
           if [ -f grass/out/.config ]; then cp grass/out/.config result/candidate.config; fi
@@ -211,6 +262,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ALice-A51-Grass-LZ4KD-CANDIDATE-NOT-FLASHABLE
+          name: ALice-A51-EA-LZ4KD-KSU32567-CANDIDATE-NOT-FLASHABLE
           path: result/
           if-no-files-found: error
