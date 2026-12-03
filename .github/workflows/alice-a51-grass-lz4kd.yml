@@ -1,0 +1,95 @@
+name: ALice A51 Grass 4.14.187 LZ4KD source build (NOT FLASHABLE)
+on:
+  push:
+    branches:
+      - alice-a51-grass-lz4kd-build-test
+    paths:
+      - .github/workflows/alice-a51-grass-lz4kd.yml
+  workflow_dispatch:
+
+jobs:
+  compile-a51:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GRASS_SHA: ff5c6a47fd9072958382732b3129810d9e510c27
+      DONOR_SHA: 28bfac977c65e6a9c43a15f0e801ad09a8a89003
+    steps:
+      - name: Checkout pinned public A51 candidate (not original backup commit)
+        run: |
+          git init grass
+          git -C grass remote add origin https://github.com/RadiatedExodus/grass_universal9611.git
+          git -C grass fetch --depth=1 origin "$GRASS_SHA"
+          git -C grass checkout --detach FETCH_HEAD
+          test "$(git -C grass rev-parse HEAD)" = "$GRASS_SHA"
+          git -C grass submodule update --init --depth=1 KernelSU
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex build-essential libssl-dev libelf-dev clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi device-tree-compiler cpio
+      - name: Port LZ4KD only
+        working-directory: grass
+        run: |
+          set -euo pipefail
+          for f in lib/lz4kd/Makefile lib/lz4kd/lz4kd_decode.c lib/lz4kd/lz4kd_encode.c lib/lz4kd/lz4kd_encode_private.h lib/lz4kd/lz4kd_private.h crypto/lz4kd.c include/linux/lz4kd.h; do
+            test ! -e "$f"
+            mkdir -p "$(dirname "$f")"
+            curl --fail --silent --show-error --location --retry 3 "https://raw.githubusercontent.com/HaloT455/android_kernel_samsung_exynos9820/$DONOR_SHA/$f" -o "$f"
+            test -s "$f"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          def insert(name, anchor, value):
+              p = Path(name)
+              s = p.read_text()
+              if s.count(anchor) != 1 or 'lz4kd' in s.lower():
+                  raise SystemExit('Unexpected layout: ' + name)
+              p.write_text(s.replace(anchor, value + anchor, 1))
+          insert('lib/Kconfig', 'config LZ4HC_COMPRESS\n', 'config LZ4KD_COMPRESS\n\ttristate\n\nconfig LZ4KD_DECOMPRESS\n\ttristate\n\n')
+          insert('crypto/Kconfig', 'config CRYPTO_LZ4HC\n', 'config CRYPTO_LZ4KD\n\ttristate "LZ4KD compression algorithm"\n\tselect CRYPTO_ALGAPI\n\tselect CRYPTO_ACOMP2\n\tselect LZ4KD_COMPRESS\n\tselect LZ4KD_DECOMPRESS\n\n')
+          insert('lib/Makefile', 'obj-$(CONFIG_LZ4HC_COMPRESS)', 'obj-$(CONFIG_LZ4KD_COMPRESS) += lz4kd/\nobj-$(CONFIG_LZ4KD_DECOMPRESS) += lz4kd/\n')
+          insert('crypto/Makefile', 'obj-$(CONFIG_CRYPTO_LZ4HC)', 'obj-$(CONFIG_CRYPTO_LZ4KD) += lz4kd.o\n')
+          insert('drivers/block/zram/zcomp.c', '#if IS_ENABLED(CONFIG_CRYPTO_LZ4HC)\n', '#if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)\n\t"lz4kd",\n#endif\n')
+          PY
+          git add lib/lz4kd crypto/lz4kd.c include/linux/lz4kd.h lib/Kconfig lib/Makefile crypto/Kconfig crypto/Makefile drivers/block/zram/zcomp.c
+          git diff --cached --check
+          git diff --cached --binary > ../lz4kd-source.patch
+      - name: Configure candidate A51 with its native upstream defaults
+        working-directory: grass
+        run: |
+          set -euo pipefail
+          make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- vendor/a51_defconfig vendor/grass.config vendor/a51.config
+          scripts/config --file out/.config --enable CRYPTO_LZ4KD
+          make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig
+          grep -qx CONFIG_CRYPTO_LZ4KD=y out/.config
+          grep -qx CONFIG_LZ4KD_COMPRESS=y out/.config
+          grep -qx CONFIG_LZ4KD_DECOMPRESS=y out/.config
+          grep -qx CONFIG_ZRAM=y out/.config
+          grep '^CONFIG_ZRAM_DEF_COMP=' out/.config
+      - name: Compile candidate kernel and verify linked codec
+        working-directory: grass
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- CLANG_TRIPLE=aarch64-linux-gnu- AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump READELF=llvm-readelf STRIP=llvm-strip ONEUI=1 Image 2>&1 | tee ../build.log
+          test -s out/arch/arm64/boot/Image
+          llvm-nm out/vmlinux > ../linked-symbols.txt
+          grep -E ' [Tt] lz4kd_encode$' ../linked-symbols.txt
+          grep -E ' [Tt] lz4kd_decode$' ../linked-symbols.txt
+      - name: Collect source and experimental raw Image (not boot.img)
+        if: always()
+        run: |
+          mkdir -p result
+          printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "No KSU replacement, no security check changes, no original ramdisk, no boot packaging." "LZ4KD is optional; default compressor unchanged. Do NOT flash this artifact." > result/README.txt
+          for f in lz4kd-source.patch build.log linked-symbols.txt; do
+            if [ -f "$f" ]; then cp "$f" result/; fi
+          done
+          if [ -f grass/out/.config ]; then cp grass/out/.config result/candidate.config; fi
+          if [ -s grass/out/arch/arm64/boot/Image ]; then cp grass/out/arch/arm64/boot/Image result/CANDIDATE-RAW-Image-NOT-FLASHABLE; fi
+          (cd result && sha256sum * > /tmp/a51-sums && mv /tmp/a51-sums SHA256SUMS)
+      - name: Upload diagnostic build outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-A51-Grass-LZ4KD-CANDIDATE-NOT-FLASHABLE
+          path: result/
+          if-no-files-found: error
