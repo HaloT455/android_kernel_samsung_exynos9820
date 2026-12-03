@@ -1,0 +1,59 @@
+name: ALice A51 boot.img CI repack (KSU 32567, UNTESTED)
+on:
+  push:
+    branches:
+      - alice-a51-ci-boot-pack-32567
+    paths:
+      - .github/a51-boot/template.bin.gz
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pack-a51:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout A51-only repack script and template
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/a51-boot
+      - name: Require original A51 template
+        run: test -s .github/a51-boot/template.bin.gz
+      - name: Download exact successful A51 kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ALice-A51-EA-LZ4KD-KSU32567-CANDIDATE-NOT-FLASHABLE
+          repository: HaloT455/android_kernel_samsung_exynos9820
+          run-id: 47014728933
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Validate source provenance, checksum and required features
+        run: |
+          set -euo pipefail
+          cd candidate
+          sha256sum -c SHA256SUMS
+          grep -Fx 'Workflow run: 47014728933' BUILD_PROVENANCE.txt
+          grep -Fx 'Workflow commit: 3e083bab8ed55d57c06715dc81c53cbf70c9b7fd' BUILD_PROVENANCE.txt
+          grep -Fx 'CONFIG_KSU=y' candidate.config
+          grep -Fx 'CONFIG_CRYPTO_LZ4KD=y' candidate.config
+          grep -Fx 'CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE=y' candidate.config
+          grep -Fx 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y' candidate.config
+      - name: Pack Android v2 boot.img and verify exact expected bytes
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          python3 .github/a51-boot/pack.py pack .github/a51-boot/template.bin.gz candidate/CANDIDATE-RAW-Image-NOT-FLASHABLE release/boot.img
+          echo 'eb458b3ea6787614ac57c685dcf3669e994103e594da00107d03bdebe9441fc8  release/boot.img' | sha256sum -c -
+          cp candidate/BUILD_PROVENANCE.txt release/
+          printf '%s\n' 'A51 Exynos 9611 only. Experimental; original backup commit differs. Not runtime tested. No claim of ROM/module compatibility or VNeID support. Backup working boot first. LZ4KD available, not default. Not a signed stock image.' > release/README.txt
+          (cd release && sha256sum boot.img > SHA256SUMS)
+      - name: Upload boot.img for direct GitHub Actions download
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-A51-KSU32567-EA-LZ4KD-boot-UNTESTED
+          path: release/
+          if-no-files-found: error
+          retention-days: 14
