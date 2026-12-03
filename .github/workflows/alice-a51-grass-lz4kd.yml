@@ -1,4 +1,4 @@
-name: ALice A51 Grass 4.14.187 LZ4KD source build (NOT FLASHABLE)
+name: ALice A51 Grass 4.14.187 Energy Aware LZ4KD (NOT FLASHABLE)
 on:
   push:
     branches:
@@ -66,37 +66,60 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          p = Path('drivers/cpufreq/Kconfig')
+          s = p.read_text()
+          anchor = 'config CPU_FREQ_DEFAULT_GOV_SCHEDUTIL\n'
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, '''config CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE
+          \tbool "energy_aware"
+          \tdepends on SMP && SCHED_EMS && SIMPLIFIED_ENERGY_MODEL
+          \tselect CPU_FREQ_GOV_SCHEDUTIL
+          \tselect CPU_FREQ_GOV_PERFORMANCE
+          \thelp
+          \t  Select native EMS modeled energy per work under policy limits.
+          \t  Uses the existing Exynos schedutil hooks and safe fallback.
+
+          ''' + anchor, 1)
+          p.write_text(s)
           p = Path('kernel/sched/ems/energy.c')
           s = p.read_text()
           anchor = 'inline unsigned int get_cpu_mips(unsigned int cpu)'
           assert s.count(anchor) == 1
           helper = r'''
+          #ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE
           /*
-           * Select the lowest modeled energy per unit work among valid native
-           * states that can satisfy the existing schedutil frequency floor.
-           * Zero indicates that the caller must retain its original selection.
-           * No change to CAL, ASV, policy bounds, or runtime QoS.
+           * Select the lowest dynamic energy per unit work among native OPPs
+           * with enough modeled capacity for the normalized scheduler demand.
+           * Keep 12% capacity headroom and use native schedutil if the model
+           * is incomplete or no admissible state meets the demand.
            */
           unsigned int alice_a51_energy_pick(unsigned int cpu,
+                    unsigned long util, unsigned long max,
                     unsigned int floor, unsigned int ceiling)
           {
               struct energy_table *table = &per_cpu(energy_table, cpu);
               struct energy_state *states = READ_ONCE(table->states);
               unsigned int n = READ_ONCE(table->nr_states), i, best = 0;
               unsigned long cap, power, freq, best_cap = 0, best_power = 0;
+              unsigned long native_cap, demand;
 
-              if (!states || !n || floor > ceiling)
+              if (!states || !n || !max || util >= max || floor > ceiling)
                   return 0;
+
+              native_cap = READ_ONCE(states[n - 1].cap);
+              if (!native_cap || native_cap > 1024 || max > 1024)
+                  return 0;
+              demand = DIV_ROUND_UP(util * native_cap * 112UL, max * 100UL);
+              demand = min(demand, native_cap);
 
               for (i = 0; i < n; i++) {
                   freq = READ_ONCE(states[i].frequency);
                   cap = READ_ONCE(states[i].cap);
                   power = READ_ONCE(states[i].power);
-                  if (!freq || !cap || !power)
+                  if (!freq || !cap || !power || cap > native_cap)
                       return 0;
-                  if (freq < floor || freq > ceiling)
+                  if (freq < floor || freq > ceiling || cap < demand)
                       continue;
-                  /* Compare power/capacity without division or rounding. */
                   if (!best ||
                       (u64)power * best_cap < (u64)best_power * cap ||
                       ((u64)power * best_cap == (u64)best_power * cap &&
@@ -108,6 +131,7 @@ jobs:
               }
               return best;
           }
+          #endif
 
           '''
           p.write_text(s.replace(anchor, helper + anchor, 1))
@@ -115,24 +139,29 @@ jobs:
           s = p.read_text()
           anchor = 'unsigned long boosted_cpu_util(int cpu);'
           assert s.count(anchor) == 1
-          s = s.replace(anchor, anchor + '\n\n#if defined(CONFIG_SCHED_EMS) && defined(CONFIG_SIMPLIFIED_ENERGY_MODEL)\nextern unsigned int alice_a51_energy_pick(unsigned int cpu, unsigned int floor, unsigned int ceiling);\n#endif', 1)
+          s = s.replace(anchor, anchor + '\n\n#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE\nextern unsigned int alice_a51_energy_pick(unsigned int cpu, unsigned long util, unsigned long max, unsigned int floor, unsigned int ceiling);\n#endif', 1)
           anchor = '\tfreq = freqvar_tipping_point(policy->cpu, freq) * util / max;'
           assert s.count(anchor) == 1
           s = s.replace(anchor, anchor + r'''
-          #if defined(CONFIG_SCHED_EMS) && defined(CONFIG_SIMPLIFIED_ENERGY_MODEL)
-              /* Preserve existing responsiveness/boost floor and thermal cap. */
+          #ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE
+              /* Preserve policy bounds; leave DL/RT and native fallback intact. */
               if (arch_scale_freq_invariant() && util && max && util < max) {
-                  unsigned int floor = clamp(freq, policy->min, policy->max);
                   unsigned int picked = alice_a51_energy_pick(policy->cpu,
-                                      floor, policy->max);
+                                      util, max, policy->min, policy->max);
                   if (picked)
                       freq = picked;
               }
           #endif
           ''', 1)
+          anchor = '\t.name = "schedutil",'
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, '#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE\n\t.name = "energy_aware",\n#else\n' + anchor + '\n#endif', 1)
+          anchor = '#ifdef CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL\n'
+          assert s.count(anchor) == 1
+          s = s.replace(anchor, '#if defined(CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL) || defined(CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE)\n', 1)
           p.write_text(s)
           PY
-          git add kernel/sched/ems/energy.c kernel/sched/cpufreq_schedutil.c
+          git add drivers/cpufreq/Kconfig kernel/sched/ems/energy.c kernel/sched/cpufreq_schedutil.c
           git diff --cached --check
           git diff --cached --binary > ../lz4kd-source.patch
       - name: Configure candidate A51 with its native upstream defaults
@@ -140,7 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- vendor/a51_defconfig vendor/grass.config vendor/a51.config
-          scripts/config --file out/.config --enable CRYPTO_LZ4KD --enable WQ_POWER_EFFICIENT_DEFAULT
+          scripts/config --file out/.config --enable CRYPTO_LZ4KD --enable WQ_POWER_EFFICIENT_DEFAULT --disable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL --enable CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE
           make O=out ARCH=arm64 CC=clang LD=ld.lld CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu- olddefconfig
           grep -qx CONFIG_CRYPTO_LZ4KD=y out/.config
           grep -qx CONFIG_LZ4KD_COMPRESS=y out/.config
@@ -149,6 +178,9 @@ jobs:
           grep -qx CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y out/.config
           grep -qx CONFIG_SCHED_EMS=y out/.config
           grep -qx CONFIG_SIMPLIFIED_ENERGY_MODEL=y out/.config
+          grep -qx CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGY_AWARE=y out/.config
+          grep -qx '# CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL is not set' out/.config
+          grep -qx CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y out/.config
           grep '^CONFIG_ZRAM_DEF_COMP=' out/.config
       - name: Compile candidate kernel and verify linked codec
         working-directory: grass
@@ -160,11 +192,13 @@ jobs:
           grep -E ' [Tt] lz4kd_encode$' ../linked-symbols.txt
           grep -E ' [Tt] lz4kd_decode$' ../linked-symbols.txt
           grep -E ' [Tt] alice_a51_energy_pick$' ../linked-symbols.txt
+          strings out/vmlinux > ../kernel-strings.txt
+          grep -Fx energy_aware ../kernel-strings.txt
       - name: Collect source and experimental raw Image (not boot.img)
         if: always()
         run: |
           mkdir -p result
-          printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "No KSU replacement, no security check changes, no original ramdisk, no boot packaging." "LZ4KD is optional; default compressor unchanged. Native EMS energy picker and power-efficient workqueues experimental; no OC. Do NOT flash this artifact." > result/README.txt
+          printf '%s\n' "Public candidate $GRASS_SHA is NOT the original b866f073fe boot source." "No KSU replacement, no security check changes, no original ramdisk, no boot packaging." "LZ4KD is optional; default compressor unchanged. Native EMS energy_aware default governor uses shared schedutil hooks, native fallback and power-efficient workqueues; no OC. Do NOT flash this artifact." > result/README.txt
           for f in lz4kd-source.patch build.log linked-symbols.txt; do
             if [ -f "$f" ]; then cp "$f" result/; fi
           done
