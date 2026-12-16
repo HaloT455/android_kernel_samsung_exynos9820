@@ -1665,6 +1665,14 @@ config VM_EVENT_COUNTERS
 	  on EXPERT systems.  /proc/vmstat will only show page counts
 	  if VM event counters are disabled.
 
+config ALICE_SYSINTEL_TELEMETRY
+	bool "ALICE read-only memory telemetry"
+	depends on SYSFS && VM_EVENT_COUNTERS && SWAP
+	default n
+	help
+	  Expose root-readable native memory and reclaim counters under
+	  /sys/kernel/alice_sysintel. No polling or policy changes.
+
 config SLUB_DEBUG
 	default y
 	bool "Enable SLUB debugging support" if EXPERT
